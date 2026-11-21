@@ -1,0 +1,67 @@
+import { Routes, Route, Navigate } from 'react-router-dom'
+import BasicLayout from '@/layout/BasicLayout'
+import Login from '@/pages/Login'
+import Home from '@/pages/Home'
+import Placeholder from '@/pages/Placeholder'
+import ProjectList from '@/pages/ProjectList'
+import RequirePermission from '@/components/RequirePermission'
+import { menus } from '@/layout/menuConfig'
+import { getToken } from '@/utils/auth'
+
+/** 未登录访问业务页面时回到登录页 */
+function RequireAuth({ children }) {
+  return getToken() ? children : <Navigate to="/login" replace />
+}
+
+/** 按菜单 key 生成权限码，与后端 sys_permission.permission_code 保持一致 */
+const menuPerm = (key) => `menu:${key}`
+
+/**
+ * 路由表
+ * - /login 公开
+ * - 其余页面需要登录 + 菜单权限（后端 RBAC）
+ * - 各菜单目前都指向 Placeholder 占位页；开发某个页面时，
+ *   在 src/pages/ 下新建组件，把 Placeholder 替换掉即可，权限包装保持不变
+ */
+export default function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+
+      <Route
+        path="/"
+        element={
+          <RequireAuth>
+            <BasicLayout />
+          </RequireAuth>
+        }
+      >
+        <Route index element={<Navigate to="/home" replace />} />
+
+        {/* 首页对所有角色开放 */}
+        <Route path="home" element={<Home />} />
+
+        {menus
+          .filter((m) => m.key !== 'home')
+          .map((m) => (
+            <Route
+              key={m.key}
+              path={m.path.replace(/^\//, '')}
+              element={
+                <RequirePermission permission={menuPerm(m.key)}>
+                  {m.key === 'project' ? <ProjectList /> : <Placeholder title={m.label} />}
+                </RequirePermission>
+              }
+            />
+          ))}
+
+        {/* 二级页面同样按所属菜单授权，例如：
+            <Route path="project/:id" element={
+              <RequirePermission permission="menu:project"><ProjectDetail /></RequirePermission>
+            } /> */}
+
+        <Route path="*" element={<Placeholder title="页面不存在" />} />
+      </Route>
+    </Routes>
+  )
+}

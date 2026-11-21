@@ -1,0 +1,855 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  App as AntdApp,
+  Avatar,
+  Button,
+  Card,
+  Col,
+  DatePicker,
+  Descriptions,
+  Drawer,
+  Dropdown,
+  Empty,
+  Form,
+  Input,
+  InputNumber,
+  List,
+  Modal,
+  Progress,
+  Row,
+  Select,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+} from 'antd'
+import {
+  CheckCircleOutlined,
+  DownOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  ProjectOutlined,
+  ReloadOutlined,
+  WarningFilled,
+} from '@ant-design/icons'
+import ReactECharts from 'echarts-for-react'
+import dayjs from 'dayjs'
+import { createProject, fetchProjectDetail, fetchProjectStats, fetchProjects } from '@/api/project'
+import { fetchCustomers } from '@/api/customer'
+import { getUser } from '@/utils/auth'
+
+const { Text } = Typography
+
+/** 项目状态展示口径 */
+const STATUS_META = {
+  DRAFT: { text: '未开始', color: '#8c9bb0' },
+  IN_PROGRESS: { text: '进行中', color: '#16b364' },
+  COMPLETED: { text: '已完成', color: '#2f6bff' },
+  DELAYED: { text: '延期', color: '#f79009' },
+  CLOSED: { text: '已关闭', color: '#98a2b3' },
+}
+
+const TYPE_COLOR = {
+  自动化设备: 'blue',
+  检测设备: 'purple',
+  机器人: 'cyan',
+  包装设备: 'green',
+  加工设备: 'geekblue',
+}
+
+const TASK_STATUS_TEXT = {
+  NOT_STARTED: '未开始',
+  IN_PROGRESS: '进行中',
+  COMPLETED: '已完成',
+  OVERDUE: '已逾期',
+  BLOCKED: '受阻',
+}
+
+const TAB_ITEMS = [
+  { key: 'ALL', label: '全部项目' },
+  { key: 'IN_PROGRESS', label: '进行中' },
+  { key: 'COMPLETED', label: '已完成' },
+  { key: 'DELAYED', label: '延期' },
+  { key: 'CLOSED', label: '已关闭' },
+]
+
+const PROJECT_TYPES = ['自动化设备', '检测设备', '机器人', '包装设备', '加工设备']
+
+function riskDueText(daysLeft) {
+  if (daysLeft === null || daysLeft === undefined) return ''
+  if (daysLeft < 0) return `已逾期 ${Math.abs(daysLeft)} 天`
+  if (daysLeft === 0) return '今天到期'
+  return `${daysLeft} 天后到期`
+}
+
+export default function ProjectList() {
+  const { message } = AntdApp.useApp()
+
+  const [stats, setStats] = useState(null)
+  const [tab, setTab] = useState('ALL')
+  const [keyword, setKeyword] = useState('')
+  const [projectType, setProjectType] = useState(undefined)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const [rows, setRows] = useState([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [selectedKeys, setSelectedKeys] = useState([])
+
+  const [customers, setCustomers] = useState([])
+  const [createOpen, setCreateOpen] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [form] = Form.useForm()
+
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [detail, setDetail] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+
+  const loadStats = async () => {
+    try {
+      setStats(await fetchProjectStats())
+    } catch (e) {
+      // 错误提示已由 request 拦截器统一处理
+    }
+  }
+
+  const loadList = async (override = {}) => {
+    setLoading(true)
+    try {
+      const data = await fetchProjects({
+        page: override.page ?? page,
+        pageSize: override.pageSize ?? pageSize,
+        status: override.status ?? tab,
+        keyword: override.keyword ?? (keyword || undefined),
+        projectType: override.projectType ?? projectType,
+      })
+      setRows(data.list || [])
+      setTotal(data.total || 0)
+    } catch (e) {
+      setRows([])
+      setTotal(0)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadStats()
+    fetchCustomers()
+      .then((list) => setCustomers(list || []))
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    loadList()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, page, pageSize, keyword, projectType])
+
+  const openDetail = async (record) => {
+    setDetailOpen(true)
+    setDetail(null)
+    setDetailLoading(true)
+    try {
+      setDetail(await fetchProjectDetail(record.id))
+    } catch (e) {
+      setDetailOpen(false)
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const submitCreate = async () => {
+    try {
+      const values = await form.validateFields()
+      setCreating(true)
+      const payload = {
+        ...values,
+        startDate: values.startDate.format('YYYY-MM-DD'),
+        plannedDeliveryDate: values.plannedDeliveryDate.format('YYYY-MM-DD'),
+        projectManagerId: getUser()?.id,
+      }
+      const created = await createProject(payload)
+      message.success(`项目创建成功，编号 ${created.projectCode}`)
+      setCreateOpen(false)
+      form.resetFields()
+      setTab('ALL')
+      setPage(1)
+      await loadStats()
+      await loadList({ status: 'ALL', page: 1 })
+    } catch (e) {
+      // 表单校验失败不提示，接口错误由拦截器提示
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const tabCounts = stats?.tabCounts || {}
+  const deliveryRate = stats?.deliveryRate ?? 0
+  const projectTotal = stats?.total ?? 0
+
+  const statCards = [
+    {
+      key: 'all',
+      label: '项目总数',
+      value: tabCounts.ALL ?? 0,
+      icon: <ProjectOutlined />,
+      iconBg: 'linear-gradient(135deg,#e8f0ff,#d6e4ff)',
+      iconColor: '#2f6bff',
+      foot: `${stats?.typeDistribution?.length || 0} 类项目`,
+      footColor: '#6b7a90',
+    },
+    {
+      key: 'running',
+      label: '进行中项目',
+      value: tabCounts.IN_PROGRESS ?? 0,
+      icon: <PlayCircleOutlined />,
+      iconBg: 'linear-gradient(135deg,#e7f8ef,#d3f3e2)',
+      iconColor: '#16b364',
+      foot: `占比 ${projectTotal ? Math.round(((tabCounts.IN_PROGRESS || 0) / projectTotal) * 100) : 0}%`,
+      footColor: '#16b364',
+    },
+    {
+      key: 'delayed',
+      label: '延期项目',
+      value: tabCounts.DELAYED ?? 0,
+      icon: <PauseCircleOutlined />,
+      iconBg: 'linear-gradient(135deg,#fff3e6,#ffe7cc)',
+      iconColor: '#f79009',
+      foot: tabCounts.DELAYED ? '需要重点跟进' : '暂无延期项目',
+      footColor: tabCounts.DELAYED ? '#f79009' : '#8a99ad',
+    },
+    {
+      key: 'done',
+      label: '已完成项目',
+      value: tabCounts.COMPLETED ?? 0,
+      icon: <CheckCircleOutlined />,
+      iconBg: 'linear-gradient(135deg,#eaf1ff,#dbe8ff)',
+      iconColor: '#2f6bff',
+      foot: `交付率 ${deliveryRate}%`,
+      footColor: '#2f6bff',
+    },
+  ]
+
+  const barOption = useMemo(() => {
+    const months = stats?.monthlyProgress || []
+    return {
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: {
+        data: ['已完成', '进行中', '延期'],
+        right: 0,
+        top: 0,
+        itemWidth: 10,
+        itemHeight: 10,
+        textStyle: { color: '#6b7a90', fontSize: 12 },
+      },
+      grid: { left: 6, right: 6, top: 38, bottom: 2, containLabel: true },
+      xAxis: {
+        type: 'category',
+        data: months.map((m) => m.label),
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: '#e8eef8' } },
+        axisLabel: { color: '#6b7a90', fontSize: 12 },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLabel: { color: '#8a99ad', fontSize: 12 },
+        splitLine: { lineStyle: { color: '#f2f6fc' } },
+      },
+      series: [
+        {
+          name: '已完成',
+          type: 'bar',
+          stack: 'total',
+          barWidth: 20,
+          itemStyle: { color: '#9ec5ff' },
+          data: months.map((m) => m.completed),
+        },
+        {
+          name: '进行中',
+          type: 'bar',
+          stack: 'total',
+          itemStyle: { color: '#2f6bff' },
+          data: months.map((m) => m.inProgress),
+        },
+        {
+          name: '延期',
+          type: 'bar',
+          stack: 'total',
+          itemStyle: { color: '#f79009', borderRadius: [6, 6, 0, 0] },
+          data: months.map((m) => m.delayed),
+        },
+      ],
+    }
+  }, [stats])
+
+  const pieOption = useMemo(() => {
+    const items = stats?.typeDistribution || []
+    const colors = ['#2f6bff', '#8b5cf6', '#12b76a', '#f79009', '#0ea5e9', '#94a3b8']
+    return {
+      tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 个 ({d}%)' },
+      legend: {
+        orient: 'vertical',
+        right: 0,
+        top: 'middle',
+        itemWidth: 8,
+        itemHeight: 8,
+        itemGap: 14,
+        icon: 'circle',
+        textStyle: { color: '#4a5a70', fontSize: 12 },
+        formatter: (name) => {
+          const hit = items.find((t) => t.type === name)
+          return `${name}    ${hit ? hit.percent : 0}%`
+        },
+      },
+      title: {
+        text: String(stats?.total ?? 0),
+        subtext: '项目总数',
+        left: '32%',
+        top: '38%',
+        textAlign: 'center',
+        textStyle: { fontSize: 22, fontWeight: 700, color: '#12294a' },
+        subtextStyle: { fontSize: 12, color: '#8a99ad' },
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: ['45%', '70%'],
+          center: ['33%', '50%'],
+          avoidLabelOverlap: true,
+          itemStyle: { borderColor: '#fff', borderWidth: 2, borderRadius: 4 },
+          label: { show: false },
+          labelLine: { show: false },
+          data: items.map((t, i) => ({
+            name: t.type,
+            value: t.count,
+            itemStyle: { color: colors[i % colors.length] },
+          })),
+        },
+      ],
+    }
+  }, [stats])
+
+  const columns = [
+    {
+      title: '项目编号',
+      dataIndex: 'projectCode',
+      width: 130,
+      render: (v) => <Text strong>{v}</Text>,
+    },
+    {
+      title: '项目名称',
+      dataIndex: 'projectName',
+      width: 170,
+      ellipsis: true,
+      render: (v, record) => (
+        <a className="project-name-link" onClick={() => openDetail(record)} title={v}>
+          {v}
+        </a>
+      ),
+    },
+    {
+      title: '客户名称',
+      dataIndex: 'customerName',
+      width: 150,
+      ellipsis: true,
+    },
+    {
+      title: '项目类型',
+      dataIndex: 'projectType',
+      width: 95,
+      render: (v) => (v ? <Tag color={TYPE_COLOR[v] || 'default'}>{v}</Tag> : '—'),
+    },
+    {
+      title: '项目阶段',
+      dataIndex: 'progress',
+      width: 165,
+      render: (progress, record) => (
+        <div className="stage-cell">
+          <div className="stage-cell-top">
+            <span className="stage-name">{record.currentStage}</span>
+            <span className="stage-pct">{progress}%</span>
+          </div>
+          <Progress
+            percent={progress}
+            showInfo={false}
+            size="small"
+            strokeColor={progress >= 100 ? '#16b364' : '#2f6bff'}
+            trailColor="#eef3fb"
+          />
+        </div>
+      ),
+    },
+    {
+      title: '计划交付',
+      dataIndex: 'plannedDeliveryDate',
+      width: 105,
+      sorter: (a, b) => String(a.plannedDeliveryDate).localeCompare(String(b.plannedDeliveryDate)),
+    },
+    {
+      title: '实际交付',
+      dataIndex: 'actualDeliveryDate',
+      width: 105,
+      render: (v) => v || '—',
+    },
+    {
+      title: '项目状态',
+      dataIndex: 'projectStatus',
+      width: 95,
+      render: (v) => {
+        const meta = STATUS_META[v] || { text: v, color: '#8c9bb0' }
+        return (
+          <span className="project-status">
+            <span className="status-dot" style={{ background: meta.color }} />
+            {meta.text}
+          </span>
+        )
+      },
+    },
+    {
+      title: '负责人',
+      dataIndex: 'managerName',
+      width: 100,
+      render: (v) => (
+        <Space size={6}>
+          <Avatar size={24} style={{ background: '#2f6bff', fontSize: 12 }}>
+            {(v || '—').slice(0, 1)}
+          </Avatar>
+          <span>{v || '—'}</span>
+        </Space>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 125,
+      fixed: 'right',
+      render: (_, record) => (
+        <Space size={4} className="project-actions">
+          <a onClick={() => openDetail(record)}>详情</a>
+          <a onClick={() => message.info('编辑项目：下一步开发')}>编辑</a>
+          <Dropdown
+            menu={{
+              items: [
+                { key: 'edit', label: '编辑项目信息' },
+                { key: 'members', label: '维护项目成员' },
+                { key: 'archive', label: '归档 / 关闭项目' },
+              ],
+              onClick: () => message.info('该功能下一步开发'),
+            }}
+          >
+            <a>
+              更多 <DownOutlined style={{ fontSize: 10 }} />
+            </a>
+          </Dropdown>
+        </Space>
+      ),
+    },
+  ]
+
+  return (
+    <div className="page-wrap">
+      {/* 顶部标题区 */}
+      <div className="page-hero">
+        <h2 className="page-hero-title">项目管理</h2>
+        <div className="page-hero-sub">统一管理项目全生命周期，实时掌握项目进度与交付风险</div>
+      </div>
+
+      {/* 指标卡 + 项目总览 */}
+      <div className="project-stat-grid">
+        {statCards.map((c) => (
+          <div key={c.key} className="project-stat-item">
+            <Card className="stat-card" styles={{ body: { padding: '18px 20px' } }}>
+              <div className="stat-card-inner">
+                <div className="stat-icon" style={{ background: c.iconBg, color: c.iconColor }}>
+                  {c.icon}
+                </div>
+                <div>
+                  <div className="stat-label">{c.label}</div>
+                  <div className="stat-value">{c.value}</div>
+                  <div className="stat-trend" style={{ color: c.footColor }}>
+                    {c.foot}
+                  </div>
+                </div>
+              </div>
+            </Card>
+          </div>
+        ))}
+        <div className="project-stat-item">
+          <Card className="overview-card" styles={{ body: { padding: '18px 20px' } }}>
+            <div className="overview-text">
+              <div className="stat-label" style={{ color: '#3a5b8c' }}>
+                项目总览
+              </div>
+              <div className="overview-rate">{deliveryRate}%</div>
+              <div className="overview-desc" title="已完成 + 已关闭 / 项目总数">
+                整体交付率
+              </div>
+            </div>
+            <Progress
+              type="circle"
+              percent={deliveryRate}
+              size={54}
+              strokeColor={{ '0%': '#2f6bff', '100%': '#6aa8ff' }}
+              trailColor="rgba(255,255,255,0.7)"
+              format={() => ''}
+            />
+          </Card>
+        </div>
+      </div>
+
+      {/* 列表 */}
+      <Card className="project-panel" styles={{ body: { padding: '8px 20px 16px' } }}>
+        <Tabs
+          activeKey={tab}
+          onChange={(key) => {
+            setTab(key)
+            setPage(1)
+          }}
+          items={TAB_ITEMS.map((t) => ({
+            key: t.key,
+            label: `${t.label}（${tabCounts[t.key] ?? 0}）`,
+          }))}
+          tabBarExtraContent={
+            <Space wrap size={8} className="tab-toolbar">
+              {selectedKeys.length > 0 && <Text type="secondary">已选 {selectedKeys.length} 项</Text>}
+              <Input.Search
+                allowClear
+                placeholder="项目名称 / 编号 / 客户名称"
+                style={{ width: 240 }}
+                onSearch={(v) => {
+                  setKeyword(v.trim())
+                  setPage(1)
+                }}
+              />
+              <Select
+                allowClear
+                placeholder="项目类型"
+                style={{ width: 130 }}
+                options={PROJECT_TYPES.map((t) => ({ value: t, label: t }))}
+                value={projectType}
+                onChange={(v) => {
+                  setProjectType(v)
+                  setPage(1)
+                }}
+              />
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={() => {
+                  loadStats()
+                  loadList()
+                }}
+              >
+                刷新
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                新建项目
+              </Button>
+            </Space>
+          }
+        />
+
+        <Table
+          rowKey="id"
+          size="middle"
+          loading={loading}
+          columns={columns}
+          dataSource={rows}
+          scroll={{ x: 1262 }}
+          rowSelection={{
+            selectedRowKeys: selectedKeys,
+            onChange: (keys) => setSelectedKeys(keys),
+          }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: ['10', '20', '50'],
+            showTotal: (t) => `共 ${t} 个项目`,
+            onChange: (p, size) => {
+              if (size !== pageSize) {
+                setPageSize(size)
+                setPage(1)
+              } else {
+                setPage(p)
+              }
+            },
+          }}
+        />
+      </Card>
+
+      {/* 底部三块 */}
+      <Row gutter={[16, 16]} className="project-bottom">
+        <Col xs={24} lg={9}>
+          <Card
+            className="stat-card"
+            title={<span className="card-title">项目进度统计</span>}
+            extra={<Text type="secondary" style={{ fontSize: 12 }}>近 6 个月</Text>}
+            styles={{ body: { padding: '6px 12px 10px' } }}
+          >
+            <ReactECharts option={barOption} style={{ height: 240 }} notMerge lazyUpdate />
+          </Card>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Card
+            className="stat-card"
+            title={<span className="card-title">项目类型分布</span>}
+            styles={{ body: { padding: '6px 16px 10px' } }}
+          >
+            {stats?.typeDistribution?.length ? (
+              <ReactECharts option={pieOption} style={{ height: 240 }} notMerge lazyUpdate />
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无项目数据" />
+            )}
+          </Card>
+        </Col>
+        <Col xs={24} lg={7}>
+          <Card
+            className="stat-card"
+            title={
+              <span className="card-title">
+                <WarningFilled style={{ color: '#f79009', marginRight: 6 }} />
+                风险预警
+              </span>
+            }
+            styles={{ body: { padding: '4px 16px 8px' } }}
+          >
+            <div className="risk-total">
+              共 {stats?.riskTotal ?? stats?.riskAlerts?.length ?? 0} 项风险待处理
+            </div>
+            {stats?.riskAlerts?.length ? (
+              <List
+                split={false}
+                dataSource={stats.riskAlerts}
+                renderItem={(item) => (
+                  <List.Item className="risk-item">
+                    <div className="risk-row">
+                      <Tag
+                        bordered={false}
+                        color={
+                          item.level === 'HIGH' ? 'red' : item.level === 'MEDIUM' ? 'orange' : 'blue'
+                        }
+                      >
+                        {item.levelLabel}
+                      </Tag>
+                      <span className="risk-code">{item.projectCode}</span>
+                      <span className="risk-title" title={item.title}>
+                        {item.title}
+                      </span>
+                      <span className={`risk-due ${item.daysLeft !== null && item.daysLeft <= 3 ? 'urgent' : ''}`}>
+                        {riskDueText(item.daysLeft)}
+                      </span>
+                    </div>
+                  </List.Item>
+                )}
+              />
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无风险预警" />
+            )}
+          </Card>
+        </Col>
+      </Row>
+
+      {/* 新建项目 */}
+      <Modal
+        open={createOpen}
+        title="新建项目"
+        okText="创建"
+        cancelText="取消"
+        confirmLoading={creating}
+        width={640}
+        onOk={submitCreate}
+        onCancel={() => {
+          setCreateOpen(false)
+          form.resetFields()
+        }}
+        destroyOnHidden
+      >
+        <Form
+          form={form}
+          layout="vertical"
+          preserve={false}
+          initialValues={{
+            projectType: '自动化设备',
+            startDate: dayjs(),
+            plannedDeliveryDate: dayjs().add(60, 'day'),
+          }}
+        >
+          <Form.Item
+            name="projectName"
+            label="项目名称"
+            rules={[{ required: true, message: '请输入项目名称' }]}
+          >
+            <Input placeholder="如：自动化生产线项目" maxLength={100} allowClear />
+          </Form.Item>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="customerId" label="客户" rules={[{ required: true, message: '请选择客户' }]}>
+                <Select
+                  showSearch
+                  allowClear
+                  placeholder="选择客户"
+                  optionFilterProp="label"
+                  options={customers.map((c) => ({
+                    value: c.id,
+                    label: `${c.customerName}${c.city ? `（${c.city}）` : ''}`,
+                  }))}
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="projectType" label="项目类型">
+                <Select options={PROJECT_TYPES.map((t) => ({ value: t, label: t }))} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item
+                name="startDate"
+                label="计划开始日期"
+                rules={[{ required: true, message: '请选择开始日期' }]}
+              >
+                <DatePicker style={{ width: '100%' }} allowClear={false} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item
+                name="plannedDeliveryDate"
+                label="计划交付日期"
+                rules={[{ required: true, message: '请选择交付日期' }]}
+              >
+                <DatePicker style={{ width: '100%' }} allowClear={false} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="contractNo" label="合同编号">
+                <Input placeholder="如 HT-2026-013" allowClear />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="contractAmount" label="合同金额（元）">
+                <InputNumber min={0} style={{ width: '100%' }} placeholder="如 1200000" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Form.Item name="projectDescription" label="项目描述">
+            <Input.TextArea rows={3} maxLength={500} showCount placeholder="设备组成、工艺要求、交付范围等" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 项目详情抽屉（详情页正式版下一步开发） */}
+      <Drawer
+        open={detailOpen}
+        width={760}
+        title={detail ? `${detail.projectName}（${detail.projectCode}）` : '项目详情'}
+        onClose={() => setDetailOpen(false)}
+        loading={detailLoading}
+      >
+        {detail && (
+          <>
+            <Descriptions
+              column={2}
+              size="small"
+              bordered
+              items={[
+                { key: 'code', label: '项目编号', children: detail.projectCode },
+                { key: 'customer', label: '客户', children: detail.customer?.customerName || '—' },
+                { key: 'type', label: '项目类型', children: detail.projectType || '—' },
+                {
+                  key: 'status',
+                  label: '项目状态',
+                  children: STATUS_META[detail.projectStatus]?.text || detail.projectStatus,
+                },
+                { key: 'manager', label: '项目经理', children: detail.manager?.realName || '—' },
+                { key: 'engineer', label: '项目工程师', children: detail.engineer?.realName || '—' },
+                { key: 'start', label: '开始日期', children: detail.startDate || '—' },
+                { key: 'plan', label: '计划交付', children: detail.plannedDeliveryDate || '—' },
+                { key: 'actual', label: '实际交付', children: detail.actualDeliveryDate || '—' },
+                {
+                  key: 'amount',
+                  label: '合同金额',
+                  children: detail.contractAmount
+                    ? `${Number(detail.contractAmount).toLocaleString('zh-CN')} 元`
+                    : '—',
+                },
+                { key: 'stage', label: '当前阶段', children: detail.currentStage || '—' },
+                { key: 'progress', label: '整体进度', children: `${detail.progress ?? 0}%` },
+              ]}
+            />
+
+            <div className="drawer-section">
+              <div className="drawer-section-title">整体进度</div>
+              <Progress percent={detail.progress ?? 0} strokeColor="#2f6bff" />
+            </div>
+
+            <div className="drawer-section">
+              <div className="drawer-section-title">阶段进度</div>
+              <div className="drawer-stages">
+                {(detail.stages || []).map((s) => (
+                  <div key={s.id} className="drawer-stage-row">
+                    <div className="drawer-stage-name">
+                      {s.sequenceNo}. {s.stageName}
+                    </div>
+                    <Progress
+                      percent={Number(s.progress) || 0}
+                      size="small"
+                      strokeColor={Number(s.progress) >= 100 ? '#16b364' : '#2f6bff'}
+                      style={{ width: 260 }}
+                    />
+                    <span className="drawer-stage-date">
+                      {s.plannedStartDate || '—'} ~ {s.plannedEndDate || '—'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="drawer-section">
+              <div className="drawer-section-title">项目任务（{(detail.tasks || []).length}）</div>
+              <Table
+                rowKey="id"
+                size="small"
+                pagination={false}
+                dataSource={detail.tasks || []}
+                columns={[
+                  { title: '任务名称', dataIndex: 'taskName', ellipsis: true },
+                  {
+                    title: '负责人',
+                    dataIndex: ['responsible', 'realName'],
+                    width: 90,
+                    render: (v) => v || '—',
+                  },
+                  {
+                    title: '进度',
+                    dataIndex: 'progress',
+                    width: 110,
+                    render: (v) => (
+                      <Progress percent={Number(v) || 0} size="small" strokeColor="#2f6bff" />
+                    ),
+                  },
+                  {
+                    title: '状态',
+                    dataIndex: 'taskStatus',
+                    width: 90,
+                    render: (v) => TASK_STATUS_TEXT[v] || v,
+                  },
+                ]}
+              />
+            </div>
+          </>
+        )}
+      </Drawer>
+    </div>
+  )
+}

@@ -1,0 +1,26 @@
+# 依赖
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# 构建产物（如需入库删掉此行）
+client/dist/
+
+# 环境变量
+server/.env
+
+# 上传附件
+server/uploads/*
+!server/uploads/.gitkeep
+
+# 日志与临时文件
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.idea/
+.vscode/*
+!.vscode/extensions.json
