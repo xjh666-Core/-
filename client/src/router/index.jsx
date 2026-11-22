@@ -4,6 +4,9 @@ import Login from '@/pages/Login'
 import Home from '@/pages/Home'
 import Placeholder from '@/pages/Placeholder'
 import ProjectList from '@/pages/ProjectList'
+import ProjectDetail from '@/pages/ProjectDetail'
+import ApprovalCenter from '@/pages/ApprovalCenter'
+import TaskCenter from '@/pages/TaskCenter'
 import RequirePermission from '@/components/RequirePermission'
 import { menus } from '@/layout/menuConfig'
 import { getToken } from '@/utils/auth'
@@ -49,16 +52,29 @@ export default function AppRoutes() {
               path={m.path.replace(/^\//, '')}
               element={
                 <RequirePermission permission={menuPerm(m.key)}>
-                  {m.key === 'project' ? <ProjectList /> : <Placeholder title={m.label} />}
+                  {m.key === 'project' ? (
+                    <ProjectList />
+                  ) : m.key === 'task' ? (
+                    <TaskCenter />
+                  ) : m.key === 'approval' ? (
+                    <ApprovalCenter />
+                  ) : (
+                    <Placeholder title={m.label} />
+                  )}
                 </RequirePermission>
               }
             />
           ))}
 
-        {/* 二级页面同样按所属菜单授权，例如：
-            <Route path="project/:id" element={
-              <RequirePermission permission="menu:project"><ProjectDetail /></RequirePermission>
-            } /> */}
+        {/* 项目详情页（挂在「项目管理」菜单下授权） */}
+        <Route
+          path="project/:id"
+          element={
+            <RequirePermission permission="menu:project">
+              <ProjectDetail />
+            </RequirePermission>
+          }
+        />
 
         <Route path="*" element={<Placeholder title="页面不存在" />} />
       </Route>

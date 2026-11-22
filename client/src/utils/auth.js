@@ -30,6 +30,12 @@ export function hasPermission(code) {
   return getPermissions().includes(code)
 }
 
+/** 是否拥有任一角色编码：登录接口返回的 user.roles[].roleCode */
+export function hasRole(...codes) {
+  const roles = getUser()?.roles || []
+  return roles.some((r) => codes.includes(r.roleCode || r.role_code))
+}
+
 export function clearAuth() {
   localStorage.removeItem(TOKEN_KEY)
   localStorage.removeItem(USER_KEY)

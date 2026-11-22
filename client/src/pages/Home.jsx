@@ -1,150 +1,451 @@
-import { Card, Row, Col, Table, Tag, Progress, List, Typography, Space, Button } from 'antd'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Button, Card, Col, Empty, Progress, Row, Space, Table, Tag, Typography } from 'antd'
+import ReactECharts from 'echarts-for-react'
 import dayjs from 'dayjs'
 import { getUser } from '@/utils/auth'
+import { fetchDashboard } from '@/api/dashboard'
 import {
-  ProjectOutlined,
-  PlayCircleOutlined,
+  ArrowRightOutlined,
+  CheckCircleOutlined,
   ClockCircleOutlined,
-  CheckSquareOutlined,
-  ArrowUpOutlined,
-  ArrowDownOutlined,
+  ProjectOutlined,
+  SafetyCertificateOutlined,
+  ThunderboltOutlined,
+  WarningOutlined,
 } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
-/** 静态样例数据：接口完成后替换为 /api/home/overview 等接口返回值 */
-const stats = [
-  { key: 'total', label: '项目总数', value: 48, trend: 12, up: true, icon: ProjectOutlined, color: '#2f6bff' },
-  { key: 'running', label: '进行中项目', value: 32, trend: 8, up: true, icon: PlayCircleOutlined, color: '#16b364' },
-  { key: 'delay', label: '延期项目', value: 5, trend: 2, up: false, icon: ClockCircleOutlined, color: '#f79009' },
-  { key: 'todo', label: '待办任务', value: 18, trend: 6, up: true, icon: CheckSquareOutlined, color: '#7a5af8' },
-]
+const PROJECT_STATUS = {
+  DRAFT: { text: '未开始', color: 'default' },
+  NOT_STARTED: { text: '未开始', color: 'default' },
+  IN_PROGRESS: { text: '进行中', color: 'processing' },
+  DELAYED: { text: '延期', color: 'error' },
+  COMPLETED: { text: '已完成', color: 'success' },
+  CLOSED: { text: '已关闭', color: 'default' },
+}
 
-const projectColumns = [
-  { title: '项目编号', dataIndex: 'code', width: 150 },
-  { title: '项目名称', dataIndex: 'name' },
-  { title: '客户名称', dataIndex: 'customer', width: 180 },
-  {
-    title: '项目状态',
-    dataIndex: 'status',
-    width: 100,
-    render: (v) => <Tag color={v === '延期' ? 'error' : v === '规划中' ? 'default' : 'processing'}>{v}</Tag>,
-  },
-  { title: '计划交付', dataIndex: 'deliveryDate', width: 120 },
-  {
-    title: '进度',
-    dataIndex: 'progress',
-    width: 160,
-    render: (v) => <Progress percent={v} size="small" strokeColor="#2f6bff" />,
-  },
-  { title: '操作', width: 80, render: () => <a>查看</a> },
-]
+const RISK_COLOR = { HIGH: 'error', MEDIUM: 'warning', LOW: 'processing' }
 
-const projectData = [
-  { key: 1, code: 'PRJ-202611-001', name: '自动化生产线项目', customer: '某某科技有限公司', status: '进行中', deliveryDate: '2026-12-10', progress: 68 },
-  { key: 2, code: 'PRJ-202611-002', name: '智能检测设备项目', customer: '某某制造有限公司', status: '进行中', deliveryDate: '2026-12-15', progress: 72 },
-  { key: 3, code: 'PRJ-202611-003', name: '机器人工作站项目', customer: '某某电子有限公司', status: '延期', deliveryDate: '2026-11-30', progress: 45 },
-  { key: 4, code: 'PRJ-202611-004', name: '自动包装设备项目', customer: '某某食品有限公司', status: '规划中', deliveryDate: '2026-12-20', progress: 0 },
-  { key: 5, code: 'PRJ-202611-005', name: '精密加工设备项目', customer: '某某机械有限公司', status: '进行中', deliveryDate: '2026-12-18', progress: 78 },
-]
+const money = (value) => `¥${Number(value || 0).toLocaleString('zh-CN')}`
+const wan = (value) => `¥${(Number(value || 0) / 10000).toFixed(1)} 万`
 
-const risks = [
-  { level: '高风险', color: 'error', code: 'PRJ-202611-001', desc: '设备调试可能延期', note: '距离计划结束：3天' },
-  { level: '中风险', color: 'warning', code: 'PRJ-202611-003', desc: '物料到货延迟', note: '预计延迟：5天' },
-  { level: '提醒', color: 'processing', code: 'PRJ-202611-005', desc: '客户验收待确认', note: '距离截止：2天' },
-]
+function KpiCard({ icon, label, value, foot, tone }) {
+  return (
+    <Card className="home-kpi" variant="borderless">
+      <div className="home-kpi-top">
+        <span className="home-kpi-label">{label}</span>
+        <span className="home-kpi-icon" style={{ color: tone, background: `${tone}14` }}>
+          {icon}
+        </span>
+      </div>
+      <div className="home-kpi-value">{value ?? '—'}</div>
+      <div className="home-kpi-foot">{foot}</div>
+    </Card>
+  )
+}
 
 export default function Home() {
+  const navigate = useNavigate()
   const currentUser = getUser()
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      setData(await fetchDashboard())
+    } catch (e) {
+      /* 接口层已提示 */
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const summary = data?.summary || {}
+  const projects = data?.projects || []
+  const risks = data?.risks || []
+  const upcoming = (data?.upcoming || []).slice(0, 5)
+  const approvals = data?.approvals || []
+  const canApprove = data?.canApprove
+
+  const taskChartOption = useMemo(() => {
+    const distribution = data?.taskDistribution || []
+    return {
+      tooltip: {
+        trigger: 'item',
+        formatter: (params) => `${params.name}<br/><b>${params.value}</b> 项 · ${params.percent}%`,
+      },
+      legend: {
+        bottom: 0,
+        left: 'center',
+        icon: 'circle',
+        itemWidth: 7,
+        itemHeight: 7,
+        itemGap: 16,
+        textStyle: { color: '#667085', fontSize: 12 },
+      },
+      graphic: [
+        {
+          type: 'text',
+          left: 'center',
+          top: '31%',
+          style: {
+            text: String(summary.taskTotal ?? '—'),
+            fill: '#1d2939',
+            fontSize: 30,
+            fontWeight: 700,
+            textAlign: 'center',
+          },
+        },
+        {
+          type: 'text',
+          left: 'center',
+          top: '47%',
+          style: {
+            text: '任务总数',
+            fill: '#98a2b3',
+            fontSize: 12,
+            textAlign: 'center',
+          },
+        },
+      ],
+      series: [
+        {
+          name: '任务分布',
+          type: 'pie',
+          radius: ['55%', '74%'],
+          center: ['50%', '42%'],
+          avoidLabelOverlap: true,
+          itemStyle: { borderColor: '#fff', borderWidth: 2, borderRadius: 6 },
+          label: { show: false },
+          labelLine: { show: false },
+          data: distribution.map((item) => ({
+            name: item.label,
+            value: item.count,
+            itemStyle: { color: item.color },
+          })),
+        },
+      ],
+    }
+  }, [data, summary.taskTotal])
+
+  const projectColumns = [
+    {
+      title: '项目',
+      dataIndex: 'projectName',
+      width: 220,
+      render: (value, row) => (
+        <Space direction="vertical" size={0}>
+          <Text strong className="home-project-name" ellipsis={{ tooltip: value }}>
+            {value}
+          </Text>
+          <Text type="secondary" className="home-cell-sub">
+            {row.projectCode}
+          </Text>
+        </Space>
+      ),
+    },
+    {
+      title: '客户',
+      dataIndex: 'customerName',
+      width: 150,
+      ellipsis: true,
+    },
+    {
+      title: '当前阶段',
+      dataIndex: 'currentStage',
+      width: 116,
+      render: (value) => <Tag className="home-stage-tag">{value}</Tag>,
+    },
+    {
+      title: '计划交付',
+      dataIndex: 'plannedDeliveryDate',
+      width: 116,
+      render: (value, row) => (
+        <Space direction="vertical" size={0}>
+          <Text>{value || '—'}</Text>
+          {row.deliveryDaysLeft != null ? (
+            <Text type={row.deliveryDaysLeft < 0 ? 'danger' : 'secondary'} className="home-cell-sub">
+              {row.deliveryDaysLeft < 0
+                ? `逾期 ${Math.abs(row.deliveryDaysLeft)} 天`
+                : row.deliveryDaysLeft === 0
+                  ? '今天交付'
+                  : `剩 ${row.deliveryDaysLeft} 天`}
+            </Text>
+          ) : null}
+        </Space>
+      ),
+    },
+    {
+      title: '项目进度',
+      dataIndex: 'progress',
+      width: 176,
+      render: (value, row) => (
+        <Progress
+          percent={Number(value) || 0}
+          size="small"
+          strokeColor={row.statusGroup === 'DELAYED' ? '#f04438' : '#2f6bff'}
+        />
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'projectStatus',
+      width: 86,
+      render: (value) => {
+        const meta = PROJECT_STATUS[value] || { text: value, color: 'default' }
+        return <Tag color={meta.color}>{meta.text}</Tag>
+      },
+    },
+  ]
 
   return (
-    <div className="page-wrap">
-      {/* 顶部欢迎区：后续可替换为设计稿中的工厂横幅图 */}
-      <div className="home-hero">
-        <Title level={3} style={{ color: '#fff', margin: 0 }}>
-          你好，{currentUser?.realName || '同事'} 👋
-        </Title>
-        <Text style={{ color: 'rgba(255,255,255,0.85)' }}>
-          今天是 {dayjs().format('YYYY年MM月DD日')}，祝你工作顺利！
-        </Text>
+    <div className="page-wrap home-dashboard">
+      <div className="home-hero home-hero-dashboard">
+        <div className="home-hero-main">
+          <div className="home-hero-eyebrow">项目交付驾驶舱</div>
+          <Title level={3} className="home-hero-title">
+            你好，{currentUser?.realName || '同事'} 👋
+          </Title>
+          <Text className="home-hero-sub">
+            今天是 {dayjs().format('YYYY年MM月DD日 dddd')} · 在执行 {summary.activeProjects ?? '—'} 个项目 ·{' '}
+            {summary.pendingTasks ?? '—'} 项任务待推进
+          </Text>
+        </div>
+        <div className="home-hero-side">
+          <div className="home-hero-side-label">在执行合同额</div>
+          <div className="home-hero-side-value">{wan(summary.activeContractAmount)}</div>
+          <div className="home-hero-side-note">
+            <SafetyCertificateOutlined /> 累计合同 {wan(summary.contractAmount)}
+          </div>
+        </div>
       </div>
 
-      {/* 指标卡片 */}
       <Row gutter={16} className="home-stats">
-        {stats.map((s) => (
-          <Col xs={24} sm={12} xl={6} key={s.key}>
-            <Card bordered={false} className="stat-card">
-              <div className="stat-card-inner">
-                <div className="stat-icon" style={{ background: `${s.color}14`, color: s.color }}>
-                  <s.icon style={{ fontSize: 22 }} />
-                </div>
-                <div>
-                  <div className="stat-label">{s.label}</div>
-                  <div className="stat-value">{s.value}</div>
-                  <div className={`stat-trend ${s.up ? 'up' : 'down'}`}>
-                    {s.up ? <ArrowUpOutlined /> : <ArrowDownOutlined />} {s.trend}%
-                  </div>
-                </div>
-              </div>
-            </Card>
-          </Col>
-        ))}
+        <Col xs={24} sm={12} xl={6}>
+          <KpiCard
+            icon={<ProjectOutlined />}
+            label="项目总数"
+            value={summary.projectTotal}
+            foot={
+              <>
+                在执行 <b>{summary.activeProjects ?? '—'}</b> · 已交付 <b>{summary.completedProjects ?? '—'}</b>
+                <span className="home-kpi-rate">交付率 {summary.deliveryRate ?? '—'}%</span>
+              </>
+            }
+            tone="#2f6bff"
+          />
+        </Col>
+        <Col xs={24} sm={12} xl={6}>
+          <KpiCard
+            icon={<ThunderboltOutlined />}
+            label="进行中项目"
+            value={summary.inProgressProjects}
+            foot={
+              <>
+                待推进阶段节点，延期 <b className="home-danger-text">{summary.delayedProjects ?? '—'}</b> 个项目
+              </>
+            }
+            tone="#16b364"
+          />
+        </Col>
+        <Col xs={24} sm={12} xl={6}>
+          <KpiCard
+            icon={<WarningOutlined />}
+            label="待办任务"
+            value={summary.pendingTasks}
+            foot={
+              <>
+                逾期 <b className="home-danger-text">{summary.overdueTasks ?? '—'}</b> · 7 天内到期{' '}
+                <b>{summary.dueSoonTasks ?? '—'}</b>
+                <span className="home-kpi-rate">完成率 {summary.completionRate ?? '—'}%</span>
+              </>
+            }
+            tone="#7f56d9"
+          />
+        </Col>
+        <Col xs={24} sm={12} xl={6}>
+          <KpiCard
+            icon={<ClockCircleOutlined />}
+            label="待我审批"
+            value={summary.pendingApprovals}
+            foot={
+              <>
+                待审金额 <b>{wan(summary.pendingAmount)}</b> · 未闭环问题{' '}
+                <b className="home-danger-text">{summary.openIssues ?? '—'}</b>
+              </>
+            }
+            tone="#f79009"
+          />
+        </Col>
       </Row>
 
-      {/* 主体区：左侧内容 + 右侧风险预警 */}
-      <Row gutter={16} style={{ marginTop: 16 }}>
-        <Col xs={24} xl={17}>
+      <Row gutter={16} className="home-main-row">
+        <Col xs={24} xl={16}>
           <Card
-            title="最新项目"
-            bordered={false}
-            extra={<a>更多</a>}
+            variant="borderless"
+            className="home-panel"
+            title="重点项目"
+            extra={
+              <Button type="link" size="small" onClick={() => navigate('/project')}>
+                项目列表 <ArrowRightOutlined />
+              </Button>
+            }
             styles={{ body: { paddingTop: 8 } }}
           >
             <Table
               size="middle"
-              rowKey="key"
+              rowKey="id"
+              loading={loading}
               columns={projectColumns}
-              dataSource={projectData}
+              dataSource={projects}
               pagination={false}
+              onRow={(row) => ({ onClick: () => navigate(`/project/${row.id}`), style: { cursor: 'pointer' } })}
+              locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无在执行项目" /> }}
             />
           </Card>
         </Col>
-
-        <Col xs={24} xl={7}>
-          <Card title="风险预警" bordered={false} extra={<a>更多</a>}>
-            <List
-              itemLayout="vertical"
-              dataSource={risks}
-              split={false}
-              renderItem={(item) => (
-                <List.Item style={{ padding: '10px 0' }}>
-                  <Space direction="vertical" size={2} style={{ width: '100%' }}>
-                    <Space>
-                      <Tag color={item.color}>{item.level}</Tag>
-                      <Text strong>{item.code}</Text>
-                    </Space>
-                    <Text>{item.desc}</Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {item.note}
-                    </Text>
-                  </Space>
-                </List.Item>
-              )}
-            />
+        <Col xs={24} xl={8}>
+          <Card
+            variant="borderless"
+            className="home-panel home-risk-panel"
+            title="风险预警"
+            extra={
+              <Text type="secondary" className="home-panel-extra">
+                {risks.length} 条需关注
+              </Text>
+            }
+          >
+            {risks.length ? (
+              <div className="home-risk-list">
+                {risks.map((risk) => (
+                  <div
+                    key={risk.key}
+                    className="home-risk-item"
+                    onClick={() => risk.projectId && navigate(`/project/${risk.projectId}`)}
+                  >
+                    <div className="home-risk-head">
+                      <Tag color={RISK_COLOR[risk.level] || 'default'}>{risk.levelLabel}</Tag>
+                      <span className="home-risk-project">{risk.projectCode}</span>
+                      <span className="home-risk-note">{risk.note}</span>
+                    </div>
+                    <div className="home-risk-title" title={risk.title}>
+                      {risk.title}
+                    </div>
+                    <div className="home-risk-sub">{risk.projectName}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无风险" />
+            )}
           </Card>
         </Col>
       </Row>
 
-      {/* 预留区：进度统计图表 / 待办事项，按设计稿继续补充 */}
-      <Row gutter={16} style={{ marginTop: 16 }}>
-        <Col xs={24} xl={12}>
-          <Card title="项目进度统计" bordered={false} extra={<Button type="link">近6个月</Button>}>
-            <div className="chart-placeholder">图表区域（建议使用 echarts-for-react）</div>
+      <Row gutter={16} className="home-bottom-row">
+        <Col xs={24} xl={8}>
+          <Card
+            variant="borderless"
+            className="home-panel home-bottom-panel"
+            title="任务分布"
+            extra={
+              <Button type="link" size="small" onClick={() => navigate('/task')}>
+                任务管理 <ArrowRightOutlined />
+              </Button>
+            }
+          >
+            <ReactECharts option={taskChartOption} style={{ height: 210 }} notMerge lazyUpdate />
+            <div className="home-chart-foot">
+              <span>
+                <WarningOutlined /> 逾期 {summary.overdueTasks ?? '—'} 项
+              </span>
+              <span>
+                <ClockCircleOutlined /> 7 天内到期 {summary.dueSoonTasks ?? '—'} 项
+              </span>
+            </div>
           </Card>
         </Col>
-        <Col xs={24} xl={12}>
-          <Card title="待办事项" bordered={false} extra={<a>更多</a>}>
-            <div className="chart-placeholder">待办列表区域</div>
+        <Col xs={24} xl={8}>
+          <Card
+            variant="borderless"
+            className="home-panel home-bottom-panel"
+            title="近期节点"
+            extra={
+              <Button type="link" size="small" onClick={() => navigate('/task')}>
+                全部任务 <ArrowRightOutlined />
+              </Button>
+            }
+          >
+            {upcoming.length ? (
+              <div className="home-upcoming-list">
+                {upcoming.map((item) => (
+                  <div
+                    key={item.id}
+                    className="home-upcoming-item"
+                    onClick={() => navigate(`/project/${item.projectId}`)}
+                  >
+                    <div className={`home-date-chip ${item.daysLeft <= 1 ? 'is-urgent' : ''}`}>
+                      <b>{dayjs(item.plannedEndAt).format('MM-DD')}</b>
+                      <span>{item.dueText}</span>
+                    </div>
+                    <div className="home-upcoming-body">
+                      <div className="home-upcoming-title">{item.taskName}</div>
+                      <div className="home-upcoming-sub">
+                        {item.projectCode} · {item.ownerName}
+                      </div>
+                    </div>
+                    {item.priority === 'HIGH' ? <Tag color="error">高</Tag> : null}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="近 14 天没有到期任务" />
+            )}
+          </Card>
+        </Col>
+        <Col xs={24} xl={8}>
+          <Card
+            variant="borderless"
+            className="home-panel home-bottom-panel"
+            title="待我审批"
+            extra={
+              <Button type="link" size="small" onClick={() => navigate('/approval')}>
+                审批中心 <ArrowRightOutlined />
+              </Button>
+            }
+          >
+            {canApprove && approvals.length ? (
+              <div className="home-approval-list">
+                {approvals.map((item) => (
+                  <div key={item.key} className="home-approval-item" onClick={() => navigate('/approval')}>
+                    <Tag color={item.type === 'COST' ? 'processing' : 'purple'}>{item.typeName}</Tag>
+                    <div className="home-approval-body">
+                      <div className="home-approval-title">{item.docNo}</div>
+                      <div className="home-approval-sub">{item.projectName}</div>
+                    </div>
+                    <div className="home-approval-amount">{money(item.amount)}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={canApprove ? '暂无待审批单据' : '当前账号没有审批权限'}
+              />
+            )}
+            {canApprove && approvals.length ? (
+              <div className="home-approval-foot">
+                <CheckCircleOutlined /> 共 {summary.pendingApprovals} 笔 · 待审金额 {money(summary.pendingAmount)}
+              </div>
+            ) : null}
           </Card>
         </Col>
       </Row>

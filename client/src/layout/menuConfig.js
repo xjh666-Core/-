@@ -22,7 +22,7 @@ export const menus = [
   { key: 'quality', label: '质量管理', path: '/quality', icon: SafetyCertificateOutlined },
   { key: 'delivery', label: '交付管理', path: '/delivery', icon: SendOutlined },
   { key: 'acceptance', label: '客户验收', path: '/acceptance', icon: SolutionOutlined },
-  { key: 'approval', label: '审批中心', path: '/approval', icon: AuditOutlined, badge: 3 },
+  { key: 'approval', label: '审批中心', path: '/approval', icon: AuditOutlined },
   { key: 'report', label: '报表中心', path: '/report', icon: BarChartOutlined },
   { key: 'system', label: '系统管理', path: '/system', icon: SettingOutlined },
 ]

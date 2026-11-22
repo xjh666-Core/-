@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   App as AntdApp,
   Avatar,
@@ -86,6 +87,7 @@ function riskDueText(daysLeft) {
 
 export default function ProjectList() {
   const { message } = AntdApp.useApp()
+  const navigate = useNavigate()
 
   const [stats, setStats] = useState(null)
   const [tab, setTab] = useState('ALL')
@@ -345,7 +347,7 @@ export default function ProjectList() {
       width: 170,
       ellipsis: true,
       render: (v, record) => (
-        <a className="project-name-link" onClick={() => openDetail(record)} title={v}>
+        <a className="project-name-link" onClick={() => navigate(`/project/${record.id}`)} title={v}>
           {v}
         </a>
       ),
@@ -428,16 +430,18 @@ export default function ProjectList() {
       fixed: 'right',
       render: (_, record) => (
         <Space size={4} className="project-actions">
-          <a onClick={() => openDetail(record)}>详情</a>
+          <a onClick={() => navigate(`/project/${record.id}`)}>详情</a>
           <a onClick={() => message.info('编辑项目：下一步开发')}>编辑</a>
           <Dropdown
             menu={{
               items: [
+                { key: 'preview', label: '快速预览' },
                 { key: 'edit', label: '编辑项目信息' },
                 { key: 'members', label: '维护项目成员' },
                 { key: 'archive', label: '归档 / 关闭项目' },
               ],
-              onClick: () => message.info('该功能下一步开发'),
+              onClick: ({ key }) =>
+                key === 'preview' ? openDetail(record) : message.info('该功能下一步开发'),
             }}
           >
             <a>

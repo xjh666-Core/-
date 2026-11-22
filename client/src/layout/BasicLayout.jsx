@@ -13,6 +13,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { menus } from './menuConfig'
 import { getUser, getPermissions, setAuth, clearAuth } from '@/utils/auth'
 import { fetchProfile } from '@/api/auth'
+import { fetchApprovalSummary } from '@/api/approval'
 import logo from '@/assets/logo.svg'
 
 const { Header, Sider, Content } = Layout
@@ -40,6 +41,29 @@ export default function BasicLayout() {
     }
   }, [])
 
+  // 审批中心待办数量：进入系统后拉一次，审批动作后由页面派发 approval:refresh 事件刷新
+  const [pendingApprovals, setPendingApprovals] = useState(0)
+  useEffect(() => {
+    if (!granted.includes('menu:approval')) {
+      setPendingApprovals(0)
+      return undefined
+    }
+    let alive = true
+    const loadPending = () => {
+      fetchApprovalSummary()
+        .then((data) => {
+          if (alive) setPendingApprovals(Number(data.pending) || 0)
+        })
+        .catch(() => {})
+    }
+    loadPending()
+    window.addEventListener('approval:refresh', loadPending)
+    return () => {
+      alive = false
+      window.removeEventListener('approval:refresh', loadPending)
+    }
+  }, [granted])
+
   // 按后端返回的菜单权限过滤侧边栏：不同角色看到不同菜单
   const navMenus = (() => {
     const allowed = menus.filter((m) => granted.includes(`menu:${m.key}`))
@@ -51,14 +75,15 @@ export default function BasicLayout() {
   const menuItems = navMenus.map((m) => ({
     key: m.key,
     icon: <m.icon />,
-    label: m.badge ? (
-      <span className="menu-with-badge">
-        {m.label}
-        <Badge count={m.badge} size="small" />
-      </span>
-    ) : (
-      m.label
-    ),
+    label:
+      m.key === 'approval' && pendingApprovals > 0 ? (
+        <span className="menu-with-badge">
+          {m.label}
+          <Badge count={pendingApprovals} size="small" overflowCount={99} />
+        </span>
+      ) : (
+        m.label
+      ),
   }))
 
   const userMenu = {
