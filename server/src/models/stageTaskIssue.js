@@ -27,15 +27,6 @@ module.exports = (sequelize) => {
       tableName: 'project_stage',
       timestamps: false,
       comment: '项目阶段表',
-      validate: {
-        // 5.7 不执行 CHECK，日期先后在模型层兜底
-        datesOrder() {
-          const { planned_start_date: s, planned_end_date: e } = this
-          if (s && e && new Date(e) < new Date(s)) {
-            throw new Error('计划结束日期不能早于计划开始日期')
-          }
-        },
-      },
     },
   )
 
@@ -69,14 +60,6 @@ module.exports = (sequelize) => {
       tableName: 'project_task',
       timestamps: false,
       comment: '项目任务表',
-      validate: {
-        datesOrder() {
-          const { planned_start_at: s, planned_end_at: e } = this
-          if (s && e && new Date(e) < new Date(s)) {
-            throw new Error('计划结束时间不能早于计划开始时间')
-          }
-        },
-      },
     },
   )
 

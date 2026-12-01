@@ -140,9 +140,9 @@ export default function Home() {
     {
       title: '项目',
       dataIndex: 'projectName',
-      width: 220,
+      ellipsis: true,
       render: (value, row) => (
-        <Space direction="vertical" size={0}>
+        <Space direction="vertical" size={0} style={{ width: '100%' }}>
           <Text strong className="home-project-name" ellipsis={{ tooltip: value }}>
             {value}
           </Text>
@@ -155,19 +155,20 @@ export default function Home() {
     {
       title: '客户',
       dataIndex: 'customerName',
-      width: 150,
+      width: '20%',
       ellipsis: true,
     },
     {
       title: '当前阶段',
       dataIndex: 'currentStage',
-      width: 116,
+      width: 120,
+      align: 'center',
       render: (value) => <Tag className="home-stage-tag">{value}</Tag>,
     },
     {
       title: '计划交付',
       dataIndex: 'plannedDeliveryDate',
-      width: 116,
+      width: 120,
       render: (value, row) => (
         <Space direction="vertical" size={0}>
           <Text>{value || '—'}</Text>
@@ -186,7 +187,7 @@ export default function Home() {
     {
       title: '项目进度',
       dataIndex: 'progress',
-      width: 176,
+      width: 160,
       render: (value, row) => (
         <Progress
           percent={Number(value) || 0}
@@ -198,10 +199,11 @@ export default function Home() {
     {
       title: '状态',
       dataIndex: 'projectStatus',
-      width: 86,
+      width: 100,
+      align: 'center',
       render: (value) => {
         const meta = PROJECT_STATUS[value] || { text: value, color: 'default' }
-        return <Tag color={meta.color}>{meta.text}</Tag>
+        return <Tag color={meta.color} style={{ margin: 0 }}>{meta.text}</Tag>
       },
     },
   ]

@@ -326,14 +326,6 @@ export default function TaskCenter() {
 
   const saveTask = async () => {
     const values = await taskForm.validateFields()
-    if (
-      values.plannedEndAt &&
-      values.plannedStartAt &&
-      dayjs(values.plannedEndAt).isBefore(dayjs(values.plannedStartAt), 'day')
-    ) {
-      message.error('计划完成日期不能早于计划开始日期')
-      return
-    }
     setSaving(true)
     try {
       const payload = {

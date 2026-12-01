@@ -8,6 +8,14 @@ export function fetchProfile() {
   return request.get('/auth/profile')
 }
 
+export function fetchOrganization() {
+  return request.get('/auth/organization')
+}
+
+export function updateProfile(data) {
+  return request.put('/auth/profile', data)
+}
+
 export function logout() {
   return request.post('/auth/logout')
 }

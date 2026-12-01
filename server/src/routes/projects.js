@@ -1,4 +1,7 @@
 const express = require('express')
+const fs = require('fs')
+const path = require('path')
+const multer = require('multer')
 const { Op } = require('sequelize')
 const {
   sequelize,
@@ -471,6 +474,498 @@ router.post('/', requireRoles('ADMIN', 'PROJECT_MANAGER'), async (req, res, next
   }
 })
 
+// ---------- 项目基础信息维护、状态流转与成员维护 ----------
+const PROJECT_EDITORS = requireRoles('ADMIN', 'PROJECT_MANAGER')
+const PROJECT_STATUSES = ['DRAFT', 'IN_PROGRESS', 'COMPLETED', 'DELAYED', 'CLOSED']
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/** 仅接受 YYYY-MM-DD 或空值 */
+function dateOnly(value) {
+  if (value === undefined) return undefined
+  if (value === null || value === '') return null
+  return DATE_ONLY_RE.test(String(value)) ? String(value) : undefined
+}
+
+/** 项目负责人字段与成员角色联动 */
+async function syncProjectLeader(project, member, transaction) {
+  if (!member || !member.role_id) return
+  const role = await SysRole.findByPk(member.role_id, { transaction })
+  if (!role) return
+  if (member.is_lead) {
+    if (role.role_code === 'PROJECT_MANAGER') project.project_manager_id = member.user_id
+    if (role.role_code === 'PROJECT_ENGINEER') project.project_engineer_id = member.user_id
+  } else {
+    if (role.role_code === 'PROJECT_MANAGER' && project.project_manager_id === member.user_id) {
+      project.project_manager_id = null
+    }
+    if (role.role_code === 'PROJECT_ENGINEER' && project.project_engineer_id === member.user_id) {
+      project.project_engineer_id = null
+    }
+  }
+}
+
+// ---------- 项目基础信息编辑 ----------
+router.put('/:id', PROJECT_EDITORS, async (req, res, next) => {
+  try {
+    const project = await Project.findByPk(req.params.id)
+    if (!project) return fail(res, '项目不存在', 404, 404)
+
+    const body = req.body || {}
+    const projectName = body.projectName !== undefined ? String(body.projectName).trim() : undefined
+    if (projectName !== undefined && !projectName) return fail(res, '项目名称不能为空', 400, 400)
+
+    let customer = null
+    if (body.customerId !== undefined) {
+      customer = await Customer.findByPk(body.customerId)
+      if (!customer) return fail(res, '客户不存在', 404, 404)
+    }
+
+    const startDate = dateOnly(body.startDate)
+    const plannedDeliveryDate = dateOnly(body.plannedDeliveryDate)
+    if (body.startDate !== undefined && startDate === undefined) {
+      return fail(res, '计划开始日期格式应为 YYYY-MM-DD', 400, 400)
+    }
+    if (body.plannedDeliveryDate !== undefined && plannedDeliveryDate === undefined) {
+      return fail(res, '计划交付日期格式应为 YYYY-MM-DD', 400, 400)
+    }
+    const nextStart = startDate === undefined ? project.start_date : startDate
+    const nextDelivery = plannedDeliveryDate === undefined ? project.planned_delivery_date : plannedDeliveryDate
+    if (nextStart && nextDelivery && nextDelivery <= nextStart) {
+      return fail(res, '计划交付日期必须晚于开始日期', 400, 400)
+    }
+
+    if (body.projectStatus !== undefined && !PROJECT_STATUSES.includes(body.projectStatus)) {
+      return fail(res, '项目状态不合法', 400, 400)
+    }
+
+    const patch = {
+      project_name: projectName === undefined ? project.project_name : projectName,
+      customer_id: customer ? customer.id : project.customer_id,
+      project_type: body.projectType === undefined ? project.project_type : body.projectType || null,
+      start_date: startDate === undefined ? project.start_date : startDate,
+      planned_delivery_date: plannedDeliveryDate === undefined ? project.planned_delivery_date : plannedDeliveryDate,
+      contract_no: body.contractNo === undefined ? project.contract_no : body.contractNo || null,
+      contract_amount:
+        body.contractAmount === undefined
+          ? project.contract_amount
+          : body.contractAmount === null || body.contractAmount === ''
+            ? null
+            : Number(body.contractAmount),
+      project_description:
+        body.projectDescription === undefined ? project.project_description : body.projectDescription || null,
+      updated_at: new Date(),
+    }
+    if (body.projectStatus !== undefined) {
+      patch.project_status = body.projectStatus
+      patch.archived_at = body.projectStatus === 'CLOSED' ? new Date() : null
+    }
+    if (body.projectManagerId !== undefined) patch.project_manager_id = body.projectManagerId || null
+    if (body.projectEngineerId !== undefined) patch.project_engineer_id = body.projectEngineerId || null
+
+    await project.update(patch)
+    ok(res, serialize(await Project.findByPk(project.id, { include: listInclude })), '项目信息已更新')
+  } catch (err) {
+    next(err)
+  }
+})
+
+// ---------- 项目关闭 / 重新开启 ----------
+router.put('/:id/status', PROJECT_EDITORS, async (req, res, next) => {
+  try {
+    const project = await Project.findByPk(req.params.id)
+    if (!project) return fail(res, '项目不存在', 404, 404)
+    const status = String(req.body?.status || '')
+    if (!PROJECT_STATUSES.includes(status)) return fail(res, '项目状态不合法', 400, 400)
+    if (status === 'COMPLETED' && !project.actual_delivery_date) {
+      return fail(res, '请先在项目信息中登记实际交付日期，再标记完成', 400, 400)
+    }
+
+    await project.update({
+      project_status: status,
+      archived_at: status === 'CLOSED' ? new Date() : null,
+      updated_at: new Date(),
+    })
+    ok(res, { id: project.id, projectStatus: status }, status === 'CLOSED' ? '项目已关闭' : '项目状态已更新')
+  } catch (err) {
+    next(err)
+  }
+})
+
+// ---------- 成员维护：可选用户 / 角色 + 新增 / 调整 / 移除 ----------
+router.get('/:id/member-options', PROJECT_EDITORS, async (req, res, next) => {
+  try {
+    const project = await Project.findByPk(req.params.id)
+    if (!project) return fail(res, '项目不存在', 404, 404)
+    const [users, roles, members] = await Promise.all([
+      SysUser.findAll({
+        where: { status: 1 },
+        attributes: ['id', 'username', 'real_name', 'phone'],
+        order: [['id', 'ASC']],
+        include: [{ model: SysRole, as: 'roles', attributes: ['id', 'role_code', 'role_name'], through: { attributes: [] } }],
+      }),
+      SysRole.findAll({
+        where: { status: 1 },
+        attributes: ['id', 'role_code', 'role_name', 'role_category'],
+        order: [['id', 'ASC']],
+      }),
+      ProjectMember.findAll({ where: { project_id: project.id, status: 1 }, attributes: ['user_id'] }),
+    ])
+    ok(res, serialize({ users, roles, usedUserIds: members.map((m) => m.user_id) }))
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.post('/:id/members', PROJECT_EDITORS, async (req, res, next) => {
+  const t = await sequelize.transaction()
+  try {
+    const project = await Project.findByPk(req.params.id, { transaction: t })
+    if (!project) {
+      await t.rollback()
+      return fail(res, '项目不存在', 404, 404)
+    }
+    const userId = Number(req.body?.userId)
+    const roleId = Number(req.body?.roleId)
+    if (!userId) {
+      await t.rollback()
+      return fail(res, '请选择成员', 400, 400)
+    }
+    if (!roleId) {
+      await t.rollback()
+      return fail(res, '请选择项目角色', 400, 400)
+    }
+    const [user, role] = await Promise.all([
+      SysUser.findOne({ where: { id: userId, status: 1 }, transaction: t }),
+      SysRole.findOne({ where: { id: roleId, status: 1 }, transaction: t }),
+    ])
+    if (!user) {
+      await t.rollback()
+      return fail(res, '用户不存在或已停用', 404, 404)
+    }
+    if (!role) {
+      await t.rollback()
+      return fail(res, '项目角色不存在', 404, 404)
+    }
+    const existing = await ProjectMember.findOne({
+      where: { project_id: project.id, user_id: userId },
+      transaction: t,
+    })
+    if (existing && existing.status === 1) {
+      await t.rollback()
+      return fail(res, '该成员已在项目中，可直接编辑角色或职责', 400, 400)
+    }
+    const joinedAt = req.body?.joinedAt || new Date().toISOString().slice(0, 10)
+    const payload = {
+      role_id: roleId,
+      member_duty: req.body?.memberDuty || null,
+      is_lead: req.body?.isLead ? 1 : 0,
+      joined_at: joinedAt,
+      left_at: null,
+      status: 1,
+      created_by: req.user.id,
+    }
+    let member
+    if (existing) {
+      await existing.update(payload, { transaction: t })
+      member = existing
+    } else {
+      member = await ProjectMember.create({ project_id: project.id, user_id: userId, ...payload }, { transaction: t })
+    }
+    await syncProjectLeader(project, member, t)
+    await project.save({ transaction: t })
+    await t.commit()
+    ok(res, serialize(member), '成员已加入项目')
+  } catch (err) {
+    if (!t.finished) await t.rollback()
+    next(err)
+  }
+})
+
+router.put('/:id/members/:memberId', PROJECT_EDITORS, async (req, res, next) => {
+  const t = await sequelize.transaction()
+  try {
+    const project = await Project.findByPk(req.params.id, { transaction: t })
+    if (!project) {
+      await t.rollback()
+      return fail(res, '项目不存在', 404, 404)
+    }
+    const member = await ProjectMember.findOne({
+      where: { id: req.params.memberId, project_id: project.id, status: 1 },
+      transaction: t,
+    })
+    if (!member) {
+      await t.rollback()
+      return fail(res, '项目成员不存在或已移除', 404, 404)
+    }
+    if (req.body?.roleId !== undefined) {
+      const role = await SysRole.findOne({ where: { id: req.body.roleId, status: 1 }, transaction: t })
+      if (!role) {
+        await t.rollback()
+        return fail(res, '项目角色不存在', 404, 404)
+      }
+      member.role_id = role.id
+    }
+    if (req.body?.memberDuty !== undefined) member.member_duty = req.body.memberDuty || null
+    if (req.body?.isLead !== undefined) member.is_lead = req.body.isLead ? 1 : 0
+    if (req.body?.joinedAt !== undefined) member.joined_at = req.body.joinedAt || null
+    await member.save({ transaction: t })
+    await syncProjectLeader(project, member, t)
+    await project.save({ transaction: t })
+    await t.commit()
+    ok(res, serialize(member), '成员信息已更新')
+  } catch (err) {
+    if (!t.finished) await t.rollback()
+    next(err)
+  }
+})
+
+router.delete('/:id/members/:memberId', PROJECT_EDITORS, async (req, res, next) => {
+  const t = await sequelize.transaction()
+  try {
+    const project = await Project.findByPk(req.params.id, { transaction: t })
+    if (!project) {
+      await t.rollback()
+      return fail(res, '项目不存在', 404, 404)
+    }
+    const member = await ProjectMember.findOne({
+      where: { id: req.params.memberId, project_id: project.id, status: 1 },
+      transaction: t,
+    })
+    if (!member) {
+      await t.rollback()
+      return fail(res, '项目成员不存在或已移除', 404, 404)
+    }
+    member.status = 0
+    member.left_at = new Date()
+    await member.save({ transaction: t })
+    await syncProjectLeader(project, member, t)
+    await project.save({ transaction: t })
+    await t.commit()
+    ok(res, { id: member.id }, '成员已移出项目')
+  } catch (err) {
+    if (!t.finished) await t.rollback()
+    next(err)
+  }
+})
+
+// ---------- 问题闭环：登记 / 指派 / 处理 / 验证 / 关闭 ----------
+const ISSUE_ROLES = [
+  'ADMIN',
+  'PROJECT_MANAGER',
+  'PROJECT_ENGINEER',
+  'QUALITY',
+  'PROCESS_ENGINEER',
+  'MECHANICAL_ENGINEER',
+  'ELECTRICAL_ENGINEER',
+  'ELECTRONIC_ENGINEER',
+  'SOFTWARE_ENGINEER',
+  'TEST_ENGINEER',
+  'ASSEMBLER',
+  'DEBUGGER',
+  'DCC',
+  'PLANNER',
+  'PURCHASER',
+  'MATERIAL_CONTROL',
+  'WAREHOUSE',
+  'FINANCE',
+  'CUSTOMS',
+  'SALES',
+]
+const ISSUE_EDITORS = requireRoles(ISSUE_ROLES)
+const ISSUE_TYPES = ['RISK', 'MATERIAL', 'DELIVERY', 'SCHEDULE', 'QUALITY', 'OTHER']
+const ISSUE_SEVERITIES = ['HIGH', 'MEDIUM', 'LOW']
+const ISSUE_STATUSES = ['OPEN', 'ASSIGNED', 'PROCESSING', 'PENDING_VERIFY', 'CLOSED']
+
+/** 生成同项目内递增问题编号：项目编号-I01 */
+async function nextIssueCode(project, transaction) {
+  const last = await ProjectIssue.findOne({
+    where: { project_id: project.id, issue_code: { [Op.like]: `${project.project_code}-I%` } },
+    order: [['issue_code', 'DESC']],
+    transaction,
+  })
+  const seq = last ? Number(String(last.issue_code).slice(-2)) + 1 : 1
+  return `${project.project_code}-I${String(seq).padStart(2, '0')}`
+}
+
+router.get('/:id/issues', async (req, res, next) => {
+  try {
+    const project = await Project.findByPk(req.params.id, { attributes: ['id'] })
+    if (!project) return fail(res, '项目不存在', 404, 404)
+    const issues = await ProjectIssue.findAll({
+      where: { project_id: project.id },
+      order: [
+        ['discovered_at', 'DESC'],
+        ['id', 'DESC'],
+      ],
+      include: [
+        { model: SysUser, as: 'owner', attributes: ['id', 'real_name'] },
+        { model: SysUser, as: 'reporter', attributes: ['id', 'real_name'] },
+      ],
+    })
+    return ok(res, { total: issues.length, items: serialize(issues) })
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.post('/:id/issues', ISSUE_EDITORS, async (req, res, next) => {
+  const t = await sequelize.transaction()
+  try {
+    const project = await Project.findByPk(req.params.id, { transaction: t })
+    if (!project) {
+      await t.rollback()
+      return fail(res, '项目不存在', 404, 404)
+    }
+    const title = String(req.body?.issueTitle || '').trim()
+    if (!title) {
+      await t.rollback()
+      return fail(res, '问题标题不能为空', 400, 400)
+    }
+    const issueType = req.body?.issueType || 'OTHER'
+    const severity = req.body?.severity || 'MEDIUM'
+    if (!ISSUE_TYPES.includes(issueType)) {
+      await t.rollback()
+      return fail(res, '问题类型不合法', 400, 400)
+    }
+    if (!ISSUE_SEVERITIES.includes(severity)) {
+      await t.rollback()
+      return fail(res, '严重程度不合法', 400, 400)
+    }
+    let owner = null
+    if (req.body?.ownerUserId) {
+      owner = await SysUser.findOne({ where: { id: req.body.ownerUserId, status: 1 }, transaction: t })
+      if (!owner) {
+        await t.rollback()
+        return fail(res, '责任人不存在或已停用', 404, 404)
+      }
+    }
+    const discoveredAt = req.body?.discoveredAt || new Date()
+    const expected = dateOnly(req.body?.expectedResolveAt)
+    if (req.body?.expectedResolveAt !== undefined && expected === undefined) {
+      await t.rollback()
+      return fail(res, '期望关闭日期格式应为 YYYY-MM-DD', 400, 400)
+    }
+    const issue = await ProjectIssue.create(
+      {
+        project_id: project.id,
+        stage_id: req.body?.stageId || null,
+        task_id: req.body?.taskId || null,
+        issue_code: await nextIssueCode(project, t),
+        issue_title: title,
+        issue_description: req.body?.issueDescription || null,
+        issue_type: issueType,
+        severity,
+        issue_status: owner ? 'ASSIGNED' : 'OPEN',
+        reporter_user_id: req.user.id,
+        owner_user_id: owner ? owner.id : null,
+        discovered_at: discoveredAt,
+        expected_resolve_at: expected || null,
+        customer_visible: req.body?.customerVisible ? 1 : 0,
+        created_at: new Date(),
+        updated_at: new Date(),
+      },
+      { transaction: t },
+    )
+    await t.commit()
+    ok(res, serialize(issue), owner ? '问题已登记并指派' : '问题已登记')
+  } catch (err) {
+    if (!t.finished) await t.rollback()
+    next(err)
+  }
+})
+
+router.put('/:id/issues/:issueId', ISSUE_EDITORS, async (req, res, next) => {
+  const t = await sequelize.transaction()
+  try {
+    const project = await Project.findByPk(req.params.id, { transaction: t })
+    if (!project) {
+      await t.rollback()
+      return fail(res, '项目不存在', 404, 404)
+    }
+    const issue = await ProjectIssue.findOne({
+      where: { id: req.params.issueId, project_id: project.id },
+      transaction: t,
+    })
+    if (!issue) {
+      await t.rollback()
+      return fail(res, '问题不存在', 404, 404)
+    }
+    const body = req.body || {}
+    if (body.issueTitle !== undefined) {
+      const title = String(body.issueTitle).trim()
+      if (!title) {
+        await t.rollback()
+        return fail(res, '问题标题不能为空', 400, 400)
+      }
+      issue.issue_title = title
+    }
+    if (body.issueDescription !== undefined) issue.issue_description = body.issueDescription || null
+    if (body.issueType !== undefined) {
+      if (!ISSUE_TYPES.includes(body.issueType)) {
+        await t.rollback()
+        return fail(res, '问题类型不合法', 400, 400)
+      }
+      issue.issue_type = body.issueType
+    }
+    if (body.severity !== undefined) {
+      if (!ISSUE_SEVERITIES.includes(body.severity)) {
+        await t.rollback()
+        return fail(res, '严重程度不合法', 400, 400)
+      }
+      issue.severity = body.severity
+    }
+    if (body.ownerUserId !== undefined) {
+      if (body.ownerUserId) {
+        const owner = await SysUser.findOne({ where: { id: body.ownerUserId, status: 1 }, transaction: t })
+        if (!owner) {
+          await t.rollback()
+          return fail(res, '责任人不存在或已停用', 404, 404)
+        }
+        issue.owner_user_id = owner.id
+      } else {
+        issue.owner_user_id = null
+      }
+    }
+    if (body.expectedResolveAt !== undefined) {
+      const expected = dateOnly(body.expectedResolveAt)
+      if (expected === undefined) {
+        await t.rollback()
+        return fail(res, '期望关闭日期格式应为 YYYY-MM-DD', 400, 400)
+      }
+      issue.expected_resolve_at = expected
+    }
+    if (body.customerVisible !== undefined) issue.customer_visible = body.customerVisible ? 1 : 0
+    if (body.issueStatus !== undefined) {
+      if (!ISSUE_STATUSES.includes(body.issueStatus)) {
+        await t.rollback()
+        return fail(res, '问题状态不合法', 400, 400)
+      }
+      if (body.issueStatus === 'ASSIGNED' && !issue.owner_user_id) {
+        await t.rollback()
+        return fail(res, '指派前请先选择责任人', 400, 400)
+      }
+      if (body.resolution !== undefined) issue.resolution = String(body.resolution || '').trim() || null
+      if (['PENDING_VERIFY', 'CLOSED'].includes(body.issueStatus) && !String(issue.resolution || '').trim()) {
+        await t.rollback()
+        return fail(res, '提交验证或关闭前请填写处理结果', 400, 400)
+      }
+      issue.issue_status = body.issueStatus
+      if (['PENDING_VERIFY', 'CLOSED'].includes(body.issueStatus)) {
+        issue.resolved_at = issue.resolved_at || new Date()
+      } else {
+        issue.resolved_at = null
+      }
+    }
+    issue.updated_at = new Date()
+    await issue.save({ transaction: t })
+    await t.commit()
+    ok(res, serialize(issue), '问题已更新')
+  } catch (err) {
+    if (!t.finished) await t.rollback()
+    next(err)
+  }
+})
+
 // ---------- 单据：CA 成本分析 + 生产通知单（录入 / 提交 / 审批 / 下发） ----------
 const COST_EDITORS = requireRoles('ADMIN', 'SALES', 'PROJECT_MANAGER')
 const COST_APPROVERS = requireRoles('ADMIN', 'PROJECT_MANAGER')
@@ -843,6 +1338,64 @@ router.post('/:id/production-notices/:noticeId/:action', NOTICE_EXECUTORS, async
 })
 
 // ---------- 项目详情：基本信息 + 阶段时间轴 + 任务 + 问题 + 成员 ----------
+router.get('/progress', async (req, res, next) => {
+  try {
+    const includeClosed = String(req.query.includeClosed || '') === '1'
+    const where = {}
+    if (!includeClosed) where.project_status = { [Op.ne]: 'CLOSED' }
+    const projects = await Project.findAll({
+      where,
+      include: [
+        { model: Customer, as: 'customer', attributes: ['id', 'customer_name'] },
+        {
+          model: ProjectStage,
+          as: 'stages',
+          separate: true,
+          order: [['sequence_no', 'ASC']],
+          attributes: [
+            'id', 'stage_code', 'stage_name', 'sequence_no', 'planned_start_date', 'planned_end_date',
+            'actual_start_date', 'actual_end_date', 'progress', 'stage_status',
+          ],
+        },
+      ],
+      order: [['start_date', 'ASC'], ['id', 'ASC']],
+    })
+    const items = projects.map((project) => {
+      const stages = project.stages || []
+      const progress = stages.length
+        ? Math.round(stages.reduce((sum, stage) => sum + (Number(stage.progress) || 0), 0) / stages.length)
+        : 0
+      return {
+        id: project.id,
+        projectCode: project.project_code,
+        projectName: project.project_name,
+        status: project.project_status,
+        statusGroup: statusGroup(project.project_status),
+        customerName: project.customer?.customer_name || '',
+        startDate: dayOnly(project.start_date) || null,
+        plannedDeliveryDate: dayOnly(project.planned_delivery_date) || null,
+        actualDeliveryDate: dayOnly(project.actual_delivery_date) || null,
+        progress,
+        stages: stages.map((stage) => ({
+          id: stage.id,
+          stageCode: stage.stage_code,
+          stageName: stage.stage_name,
+          sequenceNo: stage.sequence_no,
+          plannedStartDate: dayOnly(stage.planned_start_date) || null,
+          plannedEndDate: dayOnly(stage.planned_end_date) || null,
+          actualStartDate: dayOnly(stage.actual_start_date) || null,
+          actualEndDate: dayOnly(stage.actual_end_date) || null,
+          progress: Number(stage.progress) || 0,
+          status: stage.stage_status,
+        })),
+      }
+    })
+    ok(res, { total: items.length, items })
+  } catch (err) {
+    next(err)
+  }
+})
+
 router.get('/:id', async (req, res, next) => {
   try {
     const detail = await Project.findByPk(req.params.id, {
@@ -874,6 +1427,9 @@ router.get('/:id', async (req, res, next) => {
           model: ProjectMember,
           as: 'members',
           separate: true,
+          where: { status: 1 },
+          required: false,
+          order: [['id', 'ASC']],
           include: [
             { model: SysUser, as: 'user', attributes: ['id', 'real_name', 'phone'] },
             { model: SysRole, as: 'role', attributes: ['id', 'role_code', 'role_name'] },
@@ -1107,6 +1663,160 @@ router.get('/:id', async (req, res, next) => {
       statusGroup: statusGroup(obj.project_status),
       inventory,
     })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 项目附件：文件落盘到 server/uploads/projects/<项目ID>，不新增数据表，
+// 文件元信息（名称、大小、更新时间）由目录实时读取。
+// ---------------------------------------------------------------------------
+const UPLOAD_ROOT = path.resolve(__dirname, '../../uploads/projects')
+const ATTACHMENT_ROLES = requireRoles(
+  'ADMIN',
+  'PROJECT_MANAGER',
+  'PROJECT_ENGINEER',
+  'DCC',
+  'SYSTEM_DOC',
+  'SALES',
+  'PURCHASER',
+  'CUSTOMS',
+  'QUALITY',
+  'PLANNER',
+)
+const ATTACHMENT_MAX_SIZE = 20 * 1024 * 1024
+const ATTACHMENT_EXT = new Set([
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.zip', '.rar', '.7z', '.dwg', '.step', '.stp',
+])
+
+function normalizeFileName(value) {
+  const raw = String(value || 'file')
+  if (/[^\x00-\xff]/.test(raw)) return raw
+  try {
+    const decoded = Buffer.from(raw, 'latin1').toString('utf8')
+    return decoded || raw
+  } catch (e) {
+    return raw
+  }
+}
+
+function safeFileName(value) {
+  return normalizeFileName(value)
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .slice(-120)
+}
+
+function projectAttachmentDir(projectId) {
+  const dir = path.join(UPLOAD_ROOT, String(projectId))
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+function displayAttachmentName(storedName) {
+  return String(storedName).replace(/^\d{13}_[a-z0-9]{6}_/, '')
+}
+
+function attachmentItem(projectId, storedName, stat) {
+  const displayName = displayAttachmentName(storedName)
+  const ext = path.extname(displayName).toLowerCase()
+  return {
+    id: storedName,
+    name: displayName,
+    ext: ext.replace('.', '').toUpperCase() || 'FILE',
+    size: stat.size,
+    uploadedAt: stat.mtime.toISOString(),
+    downloadUrl: `/api/projects/${projectId}/attachments/${encodeURIComponent(storedName)}/download`,
+  }
+}
+
+const attachmentStorage = multer.diskStorage({
+  destination(req, file, cb) {
+    try {
+      cb(null, projectAttachmentDir(req.params.id))
+    } catch (err) {
+      cb(err)
+    }
+  },
+  filename(req, file, cb) {
+    const original = safeFileName(file.originalname)
+    const ext = path.extname(original)
+    const stamp = Date.now()
+    const rand = Math.random().toString(36).slice(2, 8)
+    cb(null, `${stamp}_${rand}_${path.basename(original, ext)}${ext}`)
+  },
+})
+
+const attachmentUpload = multer({
+  storage: attachmentStorage,
+  limits: { fileSize: ATTACHMENT_MAX_SIZE, files: 1 },
+  fileFilter(req, file, cb) {
+    const ext = path.extname(safeFileName(file.originalname)).toLowerCase()
+    if (!ATTACHMENT_EXT.has(ext)) {
+      return cb(new Error(`不支持的文件类型：${ext || '未知'}，请上传文档、表格、图纸、图片或压缩包`))
+    }
+    cb(null, true)
+  },
+})
+
+router.get('/:id/attachments', async (req, res, next) => {
+  try {
+    const projectId = String(req.params.id)
+    const dir = projectAttachmentDir(projectId)
+    const items = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
+      .map((entry) => attachmentItem(projectId, entry.name, fs.statSync(path.join(dir, entry.name))))
+      .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt))
+    ok(res, { total: items.length, items })
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.post('/:id/attachments', ATTACHMENT_ROLES, (req, res, next) => {
+  attachmentUpload.single('file')(req, res, (err) => {
+    if (err) {
+      const tooLarge = err.code === 'LIMIT_FILE_SIZE'
+      return fail(res, tooLarge ? '单个附件不能超过 20MB' : err.message, 400, 400)
+    }
+    if (!req.file) return fail(res, '请选择要上传的文件', 400, 400)
+    try {
+      const projectId = String(req.params.id)
+      const stat = fs.statSync(req.file.path)
+      ok(res, attachmentItem(projectId, req.file.filename, stat), '附件上传成功')
+    } catch (e) {
+      next(e)
+    }
+  })
+})
+
+router.get('/:id/attachments/:filename/download', async (req, res, next) => {
+  try {
+    const projectId = String(req.params.id)
+    const storedName = path.basename(req.params.filename)
+    const filePath = path.join(projectAttachmentDir(projectId), storedName)
+    if (path.dirname(filePath) !== path.resolve(UPLOAD_ROOT, projectId) || !fs.existsSync(filePath)) {
+      return fail(res, '附件不存在', 404, 404)
+    }
+    res.download(filePath, displayAttachmentName(storedName))
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.delete('/:id/attachments/:filename', ATTACHMENT_ROLES, async (req, res, next) => {
+  try {
+    const projectId = String(req.params.id)
+    const storedName = path.basename(req.params.filename)
+    const filePath = path.join(projectAttachmentDir(projectId), storedName)
+    if (path.dirname(filePath) !== path.resolve(UPLOAD_ROOT, projectId) || !fs.existsSync(filePath)) {
+      return fail(res, '附件不存在', 404, 404)
+    }
+    fs.unlinkSync(filePath)
+    ok(res, { id: storedName }, '附件已删除')
   } catch (err) {
     next(err)
   }

@@ -17,6 +17,40 @@ export function createProject(data) {
   return request.post('/projects', data)
 }
 
+// ---------- 项目主档：编辑、状态流转、成员维护 ----------
+export function updateProject(projectId, data) {
+  return request.put(`/projects/${projectId}`, data)
+}
+
+export function updateProjectStatus(projectId, status) {
+  return request.put(`/projects/${projectId}/status`, { status })
+}
+
+export function fetchProjectMemberOptions(projectId) {
+  return request.get(`/projects/${projectId}/member-options`)
+}
+
+export function createProjectMember(projectId, data) {
+  return request.post(`/projects/${projectId}/members`, data)
+}
+
+export function updateProjectMember(projectId, memberId, data) {
+  return request.put(`/projects/${projectId}/members/${memberId}`, data)
+}
+
+export function removeProjectMember(projectId, memberId) {
+  return request.delete(`/projects/${projectId}/members/${memberId}`)
+}
+
+// ---------- 问题闭环：登记、指派、处理、验证、关闭 ----------
+export function createProjectIssue(projectId, data) {
+  return request.post(`/projects/${projectId}/issues`, data)
+}
+
+export function updateProjectIssue(projectId, issueId, data) {
+  return request.put(`/projects/${projectId}/issues/${issueId}`, data)
+}
+
 // ---------- CA 成本分析：草稿 → 提交 → 审批 / 驳回 ----------
 export function createCostAnalysis(projectId, data) {
   return request.post(`/projects/${projectId}/cost-analyses`, data)
@@ -231,4 +265,33 @@ export function cancelPaymentReceipt(projectId, receiptId, data = {}) {
 
 export function fetchFinanceSummary(projectId) {
   return request.get(`/projects/${projectId}/finance-summary`)
+}
+
+export function fetchProjectAttachments(projectId) {
+  return request.get(`/projects/${projectId}/attachments`)
+}
+
+export function fetchProjectProgress(params = {}) {
+  return request.get('/projects/progress', { params })
+}
+
+export function uploadProjectAttachment(projectId, file, onUploadProgress) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return request.post(`/projects/${projectId}/attachments`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 300000, // 增加到 5 分钟，防止大文件超时
+    onUploadProgress,
+  })
+}
+
+export function deleteProjectAttachment(projectId, filename) {
+  return request.delete(`/projects/${projectId}/attachments/${encodeURIComponent(filename)}`)
+}
+
+export function downloadProjectAttachment(projectId, filename) {
+  return request.get(`/projects/${projectId}/attachments/${encodeURIComponent(filename)}/download`, {
+    responseType: 'blob',
+    timeout: 60000,
+  })
 }

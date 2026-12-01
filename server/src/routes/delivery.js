@@ -1,5 +1,5 @@
 const express = require('express')
-const { sequelize, CustomsDeclaration, CustomsDocument, CustomerAcceptance, Shipment, ProductionNotice, SysUser } = require('../models')
+const { sequelize, CustomsDeclaration, CustomsDocument, CustomerAcceptance, Shipment, ProductionNotice, SysUser, CustomerUser, Project } = require('../models')
 const { ok, fail } = require('../utils/response')
 const { serialize } = require('../utils/serialize')
 const { requireRoles } = require('../middleware/permission')
@@ -9,6 +9,22 @@ const router = express.Router()
 
 const CUSTOMS_EDITORS = requireRoles('ADMIN', 'PLANNER', 'CUSTOMS', 'PROJECT_MANAGER')
 const ACCEPTANCE_EDITORS = requireRoles('ADMIN', 'CUSTOMER', 'PROJECT_ENGINEER', 'PROJECT_MANAGER')
+
+/**
+ * 客户账号只能查看、签收与自己所属客户关联的项目验收单；
+ * 内部账号沿用项目菜单鉴权，不受此限制。
+ */
+async function assertProjectCustomerAccess(req, projectId) {
+  const roles = req.user?.roles || []
+  const isCustomer = roles.some((role) => (role.roleCode || role.role_code) === 'CUSTOMER')
+  if (!isCustomer) return true
+  const project = await Project.findOne({ where: { id: projectId }, attributes: ['customer_id'] })
+  if (!project?.customer_id) return false
+  const link = await CustomerUser.findOne({
+    where: { user_id: req.user.id, customer_id: project.customer_id, status: 1 },
+  })
+  return Boolean(link)
+}
 
 const pad2 = (n) => String(n).padStart(2, '0')
 const today = () => {
@@ -229,6 +245,9 @@ router.post('/:id/customs-declarations/:declarationId/exempt', CUSTOMS_EDITORS, 
 /** 客户签收列表 */
 router.get('/:id/customer-acceptances', async (req, res, next) => {
   try {
+    if (!(await assertProjectCustomerAccess(req, req.params.id))) {
+      return fail(res, '当前客户账号无权查看该项目验收单', 403, 403)
+    }
     const rows = await CustomerAcceptance.findAll({
       where: { project_id: req.params.id },
       order: [['id', 'DESC']],
@@ -247,6 +266,9 @@ router.get('/:id/customer-acceptances', async (req, res, next) => {
 /** 客户签收登记：ACCEPTED / CONDITIONAL / REJECTED */
 router.post('/:id/customer-acceptances/:acceptanceId/sign', ACCEPTANCE_EDITORS, async (req, res, next) => {
   try {
+    if (!(await assertProjectCustomerAccess(req, req.params.id))) {
+      return fail(res, '当前客户账号无权签收该项目验收单', 403, 403)
+    }
     const doc = await CustomerAcceptance.findOne({
       where: { id: req.params.acceptanceId, project_id: req.params.id },
       include: [{ model: Shipment, as: 'shipment' }],

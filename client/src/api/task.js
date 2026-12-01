@@ -28,3 +28,7 @@ export function updateTask(id, data) {
 export function taskAction(id, data) {
   return request.post(`/tasks/${id}/action`, data)
 }
+
+export function deleteTask(id) {
+  return request.delete(`/tasks/${id}`)
+}

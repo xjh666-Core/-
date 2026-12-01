@@ -25,13 +25,16 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
+  Upload,
 } from 'antd'
 import {
   ArrowLeftOutlined,
   CheckCircleFilled,
   ClockCircleOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   ExperimentOutlined,
   FileTextOutlined,
   GlobalOutlined,
@@ -42,6 +45,7 @@ import {
   ShopOutlined,
   ShoppingCartOutlined,
   TeamOutlined,
+  UploadOutlined,
   WarningFilled,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
@@ -62,14 +66,20 @@ import {
   createMaterialIssue,
   createPaymentReceipt,
   createProductionNotice,
+  createProjectIssue,
   createRequisition,
+  createProjectMember,
   cancelMaterialIssue,
   confirmMaterialIssue,
   confirmShipment,
   confirmStockIn,
   exemptCustomsDeclaration,
+  deleteProjectAttachment,
+  downloadProjectAttachment,
   fetchFinanceSummary,
+  fetchProjectAttachments,
   fetchProjectDetail,
+  fetchProjectMemberOptions,
   issueInvoice,
   issuePurchaseOrder,
   productionExecutionAction,
@@ -92,11 +102,15 @@ import {
   updateCustomsDeclaration,
   updateInvoice,
   updateProductionNotice,
+  updateProjectIssue,
+  updateProjectMember,
+  removeProjectMember,
   updateRequisition,
+  uploadProjectAttachment,
   cancelShipment,
 } from '@/api/project'
 import { createSupplier, fetchSuppliers } from '@/api/supplier'
-import { hasRole } from '@/utils/auth'
+import { hasRole, hasPermission } from '@/utils/auth'
 
 const { Text, Title } = Typography
 
@@ -514,6 +528,9 @@ export default function ProjectDetail() {
 
   const [detail, setDetail] = useState(null)
   const [financeSummary, setFinanceSummary] = useState(null)
+  const [attachments, setAttachments] = useState([])
+  const [attachmentLoading, setAttachmentLoading] = useState(false)
+  const [attachmentUploading, setAttachmentUploading] = useState(false)
   const [loading, setLoading] = useState(true)
   const [tabKey, setTabKey] = useState(new URLSearchParams(window.location.search).get('tab') || 'overview')
 
@@ -534,8 +551,59 @@ export default function ProjectDetail() {
     }
   }
 
+  const loadAttachments = async () => {
+    setAttachmentLoading(true)
+    try {
+      const data = await fetchProjectAttachments(id)
+      setAttachments(data?.items || [])
+    } catch (e) {
+      setAttachments([])
+    } finally {
+      setAttachmentLoading(false)
+    }
+  }
+
+  const uploadAttachment = async (file) => {
+    setAttachmentUploading(true)
+    try {
+      await uploadProjectAttachment(id, file)
+      message.success('附件上传成功')
+      await loadAttachments()
+    } catch (e) {
+      /* 接口层已提示 */
+    } finally {
+      setAttachmentUploading(false)
+    }
+    return false
+  }
+
+  const removeAttachment = async (record) => {
+    try {
+      await deleteProjectAttachment(id, record.id)
+      message.success('附件已删除')
+      await loadAttachments()
+    } catch (e) {
+      /* 接口层已提示 */
+    }
+  }
+
+  const saveAttachment = async (record) => {
+    try {
+      const blob = await downloadProjectAttachment(id, record.id)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = record.name
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) {
+      /* 接口层已提示 */
+    }
+  }
+
   useEffect(() => {
     load()
+    loadAttachments()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
@@ -547,6 +615,14 @@ export default function ProjectDetail() {
   const [costModal, setCostModal] = useState({ open: false, record: null })
   const [noticeModal, setNoticeModal] = useState({ open: false, record: null })
   const [rejectTarget, setRejectTarget] = useState(null)
+  const [memberModal, setMemberModal] = useState({ open: false, record: null })
+  const [memberOptions, setMemberOptions] = useState({ users: [], roles: [], usedUserIds: [] })
+  const [memberLoading, setMemberLoading] = useState(false)
+  const [memberSaving, setMemberSaving] = useState(false)
+  const [memberForm] = Form.useForm()
+  const [projectIssueModal, setProjectIssueModal] = useState({ open: false, mode: 'create', record: null })
+  const [projectIssueSaving, setProjectIssueSaving] = useState(false)
+  const [projectIssueForm] = Form.useForm()
   const costItems = Form.useWatch('items', costForm) || []
   const costTotal = costItems.reduce(
     (sum, it) => sum + Number(it?.quantity || 0) * Number(it?.unitPrice || 0),
@@ -557,6 +633,158 @@ export default function ProjectDetail() {
   const canApproveCost = hasRole('ADMIN', 'PROJECT_MANAGER')
   const canEditNotice = hasRole('ADMIN', 'PROJECT_MANAGER', 'PLANNER')
   const canExecNotice = hasRole('ADMIN', 'PROJECT_MANAGER', 'PLANNER', 'ASSEMBLER')
+  const canManageMembers = hasRole('ADMIN', 'PROJECT_MANAGER')
+  const canManageIssues = hasRole(
+    'ADMIN',
+    'PROJECT_MANAGER',
+    'PROJECT_ENGINEER',
+    'QUALITY',
+    'PROCESS_ENGINEER',
+    'MECHANICAL_ENGINEER',
+    'ELECTRICAL_ENGINEER',
+    'ELECTRONIC_ENGINEER',
+    'SOFTWARE_ENGINEER',
+    'TEST_ENGINEER',
+    'ASSEMBLER',
+    'DEBUGGER',
+    'DCC',
+    'PLANNER',
+    'PURCHASER',
+    'MATERIAL_CONTROL',
+    'WAREHOUSE',
+    'FINANCE',
+    'CUSTOMS',
+    'SALES',
+  )
+
+  const openMemberModal = async (record = null) => {
+    setMemberModal({ open: true, record })
+    memberForm.resetFields()
+    memberForm.setFieldsValue({
+      userId: record?.userId || undefined,
+      roleId: record?.roleId || undefined,
+      memberDuty: record?.memberDuty || '',
+      isLead: Boolean(record?.isLead),
+      joinedAt: record?.joinedAt ? dayjs(record.joinedAt) : dayjs(),
+    })
+    setMemberLoading(true)
+    try {
+      setMemberOptions(await fetchProjectMemberOptions(id))
+    } catch {
+      setMemberOptions({ users: [], roles: [], usedUserIds: [] })
+    } finally {
+      setMemberLoading(false)
+    }
+  }
+
+  const saveMember = async () => {
+    const values = await memberForm.validateFields()
+    setMemberSaving(true)
+    try {
+      const payload = {
+        userId: values.userId,
+        roleId: values.roleId,
+        memberDuty: values.memberDuty || '',
+        isLead: Boolean(values.isLead),
+        joinedAt: values.joinedAt ? values.joinedAt.format('YYYY-MM-DD') : null,
+      }
+      if (memberModal.record) {
+        await updateProjectMember(id, memberModal.record.id, payload)
+        message.success('成员信息已更新')
+      } else {
+        await createProjectMember(id, payload)
+        message.success('成员已加入项目')
+      }
+      setMemberModal({ open: false, record: null })
+      await load()
+      setTabKey('members')
+    } catch (e) {
+      // 接口错误由请求层提示
+    } finally {
+      setMemberSaving(false)
+    }
+  }
+
+  const openIssueModal = (mode, record = null) => {
+    projectIssueForm.resetFields()
+    const base = {
+      issueTitle: record?.issueTitle || '',
+      issueType: record?.issueType || 'OTHER',
+      severity: record?.severity || 'MEDIUM',
+      ownerUserId: record?.owner?.id || record?.ownerUserId || undefined,
+      expectedResolveAt: record?.expectedResolveAt ? dayjs(record.expectedResolveAt) : dayjs().add(7, 'day'),
+      issueDescription: record?.issueDescription || '',
+      resolution: record?.resolution || '',
+      customerVisible: Boolean(record?.customerVisible),
+    }
+    projectIssueForm.setFieldsValue(base)
+    setProjectIssueModal({ open: true, mode, record })
+  }
+
+  const saveIssue = async () => {
+    const values = await projectIssueForm.validateFields()
+    setProjectIssueSaving(true)
+    try {
+      const common = {
+        issueTitle: values.issueTitle,
+        issueType: values.issueType,
+        severity: values.severity,
+        ownerUserId: values.ownerUserId || null,
+        expectedResolveAt: values.expectedResolveAt ? values.expectedResolveAt.format('YYYY-MM-DD') : null,
+        issueDescription: values.issueDescription || '',
+        customerVisible: Boolean(values.customerVisible),
+      }
+      if (projectIssueModal.mode === 'create') {
+        await createProjectIssue(id, common)
+        message.success('问题已登记')
+      } else if (projectIssueModal.mode === 'edit') {
+        await updateProjectIssue(id, projectIssueModal.record.id, common)
+        message.success('问题信息已保存')
+      } else if (projectIssueModal.mode === 'assign') {
+        await updateProjectIssue(id, projectIssueModal.record.id, {
+          ownerUserId: values.ownerUserId || null,
+          expectedResolveAt: values.expectedResolveAt ? values.expectedResolveAt.format('YYYY-MM-DD') : null,
+          issueStatus: 'ASSIGNED',
+        })
+        message.success('问题已指派')
+      } else {
+        await updateProjectIssue(id, projectIssueModal.record.id, {
+          resolution: values.resolution,
+          issueStatus: projectIssueModal.mode === 'close' ? 'CLOSED' : 'PENDING_VERIFY',
+        })
+        message.success(projectIssueModal.mode === 'close' ? '问题已验证关闭' : '已提交验证')
+      }
+      setProjectIssueModal({ open: false, mode: 'create', record: null })
+      await load()
+      setTabKey('issues')
+    } catch (e) {
+      // 接口错误由请求层提示
+    } finally {
+      setProjectIssueSaving(false)
+    }
+  }
+
+  const startIssueProcessing = async (record) => {
+    try {
+      await updateProjectIssue(id, record.id, { issueStatus: 'PROCESSING' })
+      message.success('问题已进入处理中')
+      await load()
+      setTabKey('issues')
+    } catch (e) {
+      // 接口错误由请求层提示
+    }
+  }
+
+  const removeMember = async (member) => {
+    try {
+      await removeProjectMember(id, member.id)
+      message.success('成员已移出项目')
+      await load()
+      setTabKey('members')
+    } catch (e) {
+      // 接口错误由请求层提示
+    }
+  }
 
   const refreshDocs = async () => {
     await load()
@@ -1750,6 +1978,20 @@ export default function ProjectDetail() {
   const tasks = detail?.tasks || []
   const issues = detail?.issues || []
   const members = detail?.members || []
+  const stageTimeline = useMemo(() => {
+    const points = []
+    stages.forEach((stage) => {
+      if (stage.plannedStartDate) points.push(dayjs(stage.plannedStartDate).valueOf())
+      if (stage.plannedEndDate) points.push(dayjs(stage.plannedEndDate).valueOf())
+    })
+    if (!points.length) {
+      const now = dayjs().startOf('day').valueOf()
+      return { min: now, max: now + 30 * 86400000, span: 30 * 86400000 }
+    }
+    const min = Math.min(...points) - 3 * 86400000
+    const max = Math.max(...points) + 3 * 86400000
+    return { min, max, span: Math.max(1, max - min) }
+  }, [stages])
   const costs = detail?.costAnalyses || []
   const notices = detail?.notices || []
   const boms = detail?.boms || []
@@ -1930,6 +2172,43 @@ export default function ProjectDetail() {
 
   const stagesTab = (
     <Card className="pd-card" title="12 段阶段进度" extra={<Text type="secondary">● 质量闸门按流程定义挂载，NG 记录进入问题闭环</Text>}>
+      <div className="pd-stage-gantt">
+        <div className="pd-stage-gantt-head">
+          <span>阶段甘特</span>
+          <span>{dayjs(stageTimeline.min).format('YYYY-MM-DD')} ~ {dayjs(stageTimeline.max).format('YYYY-MM-DD')}</span>
+        </div>
+        <div className="pd-stage-gantt-track">
+          <i
+            className="pd-stage-gantt-today"
+            style={{
+              left: `${Math.min(100, Math.max(0, ((dayjs().valueOf() - stageTimeline.min) / stageTimeline.span) * 100))}%`,
+            }}
+          />
+          {stages.map((stage) => {
+            if (!stage.plannedStartDate || !stage.plannedEndDate) return null
+            const left = ((dayjs(stage.plannedStartDate).valueOf() - stageTimeline.min) / stageTimeline.span) * 100
+            const width = Math.max(1.5, ((dayjs(stage.plannedEndDate).valueOf() - dayjs(stage.plannedStartDate).valueOf()) / stageTimeline.span) * 100)
+            const tone = Number(stage.progress) >= 100 ? 'done' : Number(stage.progress) > 0 ? 'running' : 'pending'
+            const color = tone === 'done' ? '#16b364' : tone === 'running' ? '#2f6bff' : '#c9d2e0'
+            return (
+              <Tooltip
+                key={stage.id}
+                title={`${stage.sequenceNo}. ${stage.stageName}｜计划 ${stage.plannedStartDate} ~ ${stage.plannedEndDate}｜进度 ${Number(stage.progress) || 0}%`}
+              >
+                <span className={`pd-stage-gantt-bar is-${tone}`} style={{ left: `${left}%`, width: `${width}%`, background: color }}>
+                  {width > 8 ? stage.stageName : ''}
+                </span>
+              </Tooltip>
+            )
+          })}
+        </div>
+        <div className="pd-stage-gantt-legend">
+          <span><i style={{ background: '#2f6bff' }} />进行中</span>
+          <span><i style={{ background: '#16b364' }} />已完成</span>
+          <span><i style={{ background: '#c9d2e0' }} />未开始</span>
+          <em>红色竖线为今天</em>
+        </div>
+      </div>
       <div className="pd-stage-list">
         {stages.map((s) => {
           const pct = Number(s.progress) || 0
@@ -2014,11 +2293,25 @@ export default function ProjectDetail() {
   )
 
   const issuesTab = (
-    <Card className="pd-card" title={`问题闭环（${issues.length}）`} extra={<Text type="secondary">未闭环 {openIssues} 项</Text>}>
+    <Card
+      className="pd-card"
+      title={`问题闭环（${issues.length}）`}
+      extra={
+        <Space size={12}>
+          <Text type="secondary">未闭环 {openIssues} 项</Text>
+          {canManageIssues ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openIssueModal('create')}>
+              登记问题
+            </Button>
+          ) : null}
+        </Space>
+      }
+    >
       <Table
         rowKey="id"
         size="middle"
         pagination={false}
+        scroll={{ x: 980 }}
         dataSource={issues}
         columns={[
           {
@@ -2028,7 +2321,10 @@ export default function ProjectDetail() {
             render: (v, r) => (
               <Space direction="vertical" size={0}>
                 <Text strong>{v}</Text>
-                <Text type="secondary" className="pd-cell-sub">{r.issueCode} · {ISSUE_TYPE[r.issueType] || r.issueType}</Text>
+                <Text type="secondary" className="pd-cell-sub">
+                  {r.issueCode} · {ISSUE_TYPE[r.issueType] || r.issueType}
+                  {r.resolution ? ` · 处理：${r.resolution}` : ''}
+                </Text>
               </Space>
             ),
           },
@@ -2041,21 +2337,124 @@ export default function ProjectDetail() {
           {
             title: '状态',
             dataIndex: 'issueStatus',
-            width: 96,
+            width: 100,
             render: (v) => <Tag color={ISSUE_STATUS[v]?.color}>{ISSUE_STATUS[v]?.text || v}</Tag>,
           },
           { title: '责任人', dataIndex: ['owner', 'realName'], width: 96, render: (v) => v || '—' },
           {
             title: '发现时间',
             dataIndex: 'discoveredAt',
-            width: 120,
+            width: 115,
             render: (v) => (v ? dayjs(v).format('YYYY-MM-DD') : '—'),
           },
           {
             title: '期望关闭',
             dataIndex: 'expectedResolveAt',
-            width: 120,
+            width: 115,
             render: (v) => (v ? dayjs(v).format('YYYY-MM-DD') : '—'),
+          },
+          {
+            title: '动作',
+            key: 'action',
+            width: 144,
+            fixed: 'right',
+            render: (_, r) => {
+              if (!canManageIssues) return <Text type="secondary">—</Text>
+              const next =
+                r.issueStatus === 'OPEN'
+                  ? { text: '指派', run: () => openIssueModal('assign', r) }
+                  : r.issueStatus === 'ASSIGNED'
+                    ? { text: '开始处理', run: () => startIssueProcessing(r) }
+                    : r.issueStatus === 'PROCESSING'
+                      ? { text: '提交验证', run: () => openIssueModal('verify', r) }
+                      : r.issueStatus === 'PENDING_VERIFY'
+                        ? { text: '验证关闭', run: () => openIssueModal('close', r) }
+                        : null
+              return (
+                <Space size={4}>
+                  {next ? <a onClick={next.run}>{next.text}</a> : <Text type="secondary">已闭环</Text>}
+                  <a onClick={() => openIssueModal('edit', r)}>编辑</a>
+                </Space>
+              )
+            },
+          },
+        ]}
+      />
+    </Card>
+  )
+
+  const canDeleteAttachment = hasRole('ADMIN', 'PROJECT_MANAGER', 'PROJECT_ENGINEER', 'DCC', 'SYSTEM_DOC')
+
+  const formatFileSize = (size) => {
+    const value = Number(size) || 0
+    if (value < 1024) return `${value} B`
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+    return `${(value / 1024 / 1024).toFixed(1)} MB`
+  }
+
+  const attachmentsTab = (
+    <Card
+      className="pd-card"
+      title={`项目附件（${attachments.length}）`}
+      extra={
+        <Space size={12}>
+          <Text type="secondary">支持文档、图纸、图片、压缩包，单个不超过 20MB</Text>
+          <Upload
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.png,.jpg,.jpeg,.webp,.gif,.zip,.rar,.7z,.dwg,.step,.stp"
+            showUploadList={false}
+            beforeUpload={uploadAttachment}
+          >
+            <Button type="primary" icon={<UploadOutlined />} loading={attachmentUploading}>
+              上传附件
+            </Button>
+          </Upload>
+        </Space>
+      }
+    >
+      <Table
+        rowKey="id"
+        size="middle"
+        loading={attachmentLoading}
+        dataSource={attachments}
+        pagination={attachments.length > 10 ? { pageSize: 10, showSizeChanger: false } : false}
+        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有上传附件，点击右上角上传" /> }}
+        columns={[
+          {
+            title: '文件名称',
+            dataIndex: 'name',
+            ellipsis: true,
+            render: (value, record) => (
+              <Space size={8}>
+                <span className="pd-file-icon"><FileTextOutlined /></span>
+                <Text strong>{value}</Text>
+                <Tag className="pd-file-ext">{record.ext}</Tag>
+              </Space>
+            ),
+          },
+          { title: '大小', dataIndex: 'size', width: 100, align: 'right', render: (value) => formatFileSize(value) },
+          {
+            title: '上传时间',
+            dataIndex: 'uploadedAt',
+            width: 170,
+            render: (value) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '—'),
+          },
+          {
+            title: '操作',
+            width: 150,
+            render: (_, record) => (
+              <Space size={4}>
+                <Button type="link" size="small" icon={<DownloadOutlined />} onClick={() => saveAttachment(record)}>
+                  下载
+                </Button>
+                {canDeleteAttachment ? (
+                  <Popconfirm title="确认删除该附件？" okText="删除" okButtonProps={{ danger: true }} onConfirm={() => removeAttachment(record)}>
+                    <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                      删除
+                    </Button>
+                  </Popconfirm>
+                ) : null}
+              </Space>
+            ),
           },
         ]}
       />
@@ -4282,7 +4681,17 @@ export default function ProjectDetail() {
   )
 
   const membersTab = (
-    <Card className="pd-card" title={`项目成员（${members.length}）`}>
+    <Card
+      className="pd-card"
+      title={`项目成员（${members.length}）`}
+      extra={
+        canManageMembers ? (
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => openMemberModal()}>
+            添加成员
+          </Button>
+        ) : null
+      }
+    >
       <Table
         rowKey="id"
         size="middle"
@@ -4311,7 +4720,32 @@ export default function ProjectDetail() {
             render: (v) => (v ? dayjs(v).format('YYYY-MM-DD') : '—'),
           },
           { title: '联系电话', dataIndex: ['user', 'phone'], width: 140, render: (v) => v || '—' },
-        ]}
+          canManageMembers
+            ? {
+                title: '操作',
+                key: 'action',
+                width: 112,
+                render: (_, member) => (
+                  <Space size={4}>
+                    <a onClick={() => openMemberModal(member)}>编辑</a>
+                    <Popconfirm
+                      title="移除项目成员"
+                      description={
+                        member.isLead
+                          ? '该成员为项目负责人，移除后负责人字段会同步清空。'
+                          : '移除后该成员不再出现在项目成员列表。'
+                      }
+                      okText="移除"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => removeMember(member)}
+                    >
+                      <a style={{ color: '#f04438' }}>移除</a>
+                    </Popconfirm>
+                  </Space>
+                ),
+              }
+            : null,
+        ].filter(Boolean)}
       />
     </Card>
   )
@@ -4322,6 +4756,7 @@ export default function ProjectDetail() {
     { key: 'tasks', label: `任务（${tasks.length}）`, children: tasksTab },
     { key: 'issues', label: `问题（${issues.length}）`, children: issuesTab },
     { key: 'docs', label: `单据（${costs.length + notices.length}）`, children: docsTab },
+    { key: 'attachments', label: `附件（${attachments.length}）`, children: attachmentsTab },
     {
       key: 'material',
       label: `物料与采购（${boms.length + requisitions.length + purchaseOrders.length}）`,
@@ -4370,6 +4805,25 @@ export default function ProjectDetail() {
       siteOwnerOptions.push({ value: r.siteOwner.id, label: `${r.siteOwner.realName}（现场负责人）` })
     }
   })
+
+  const TAB_MENU_GUARD = {
+    tasks: 'menu:task',
+    docs: 'menu:material',
+    material: 'menu:material',
+    warehouse: 'menu:material',
+    production: 'menu:production',
+    delivery: 'menu:delivery',
+    arrival: 'menu:acceptance',
+    finance: 'menu:acceptance',
+  }
+
+  // 项目详情按角色菜单裁剪页签：执行角色可看自己负责的环节，但看不到成本、财务等敏感单据
+  const visibleTabItems = tabItems.filter((item) => {
+    const guard = TAB_MENU_GUARD[item.key]
+    return guard ? hasPermission(guard) : true
+  })
+  const visibleTabKeys = visibleTabItems.map((item) => item.key)
+  const activeTabKey = visibleTabKeys.includes(tabKey) ? tabKey : 'overview'
 
   const docModals = (
     <>
@@ -5680,6 +6134,197 @@ export default function ProjectDetail() {
           </Form.Item>
         </Form>
       </Modal>
+
+      <Modal
+        open={memberModal.open}
+        title={memberModal.record ? '编辑项目成员' : '添加项目成员'}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={memberSaving}
+        width={560}
+        onOk={saveMember}
+        onCancel={() => {
+          setMemberModal({ open: false, record: null })
+          memberForm.resetFields()
+        }}
+        destroyOnHidden
+      >
+        <Form form={memberForm} layout="vertical" preserve={false} disabled={memberLoading}>
+          <Form.Item name="userId" label="成员" rules={[{ required: true, message: '请选择成员' }]}>
+            <Select
+              showSearch
+              placeholder="按姓名或账号搜索"
+              optionFilterProp="label"
+              disabled={Boolean(memberModal.record)}
+              options={memberOptions.users
+                .filter(
+                  (u) =>
+                    memberModal.record ||
+                    !memberOptions.usedUserIds.map(String).includes(String(u.id)),
+                )
+                .map((u) => ({
+                  value: u.id,
+                  label: `${u.realName || u.username}（${(u.roles || [])
+                    .map((r) => r.roleName)
+                    .join(' / ') || '未分配角色'}）`,
+                }))}
+            />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="roleId" label="项目角色" rules={[{ required: true, message: '请选择项目角色' }]}>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="选择项目角色"
+                  options={memberOptions.roles.map((r) => ({
+                    value: r.id,
+                    label: `${r.roleName}（${r.roleCode}）`,
+                  }))}
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="joinedAt" label="加入日期">
+                <DatePicker style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="memberDuty" label="项目职责">
+            <Input placeholder="如：负责机械结构设计与装配指导" maxLength={255} />
+          </Form.Item>
+          <Form.Item name="isLead" label="项目负责人" valuePropName="checked">
+            <Switch checkedChildren="是" unCheckedChildren="否" />
+          </Form.Item>
+          <Text type="secondary">
+            项目经理 / 项目工程师被设为负责人时，会同步更新项目主档中的负责人字段。
+          </Text>
+        </Form>
+      </Modal>
+
+      <Modal
+        open={projectIssueModal.open}
+        title={
+          {
+            create: '登记问题',
+            edit: '编辑问题',
+            assign: '指派问题',
+            verify: '提交验证',
+            close: '验证关闭',
+          }[projectIssueModal.mode] ||
+          '问题'
+        }
+        okText={
+          {
+            create: '登记',
+            edit: '保存',
+            assign: '指派',
+            verify: '提交验证',
+            close: '确认关闭',
+          }[projectIssueModal.mode] || '保存'
+        }
+        cancelText="取消"
+        confirmLoading={projectIssueSaving}
+        width={600}
+        onOk={saveIssue}
+        onCancel={() => {
+          setProjectIssueModal({ open: false, mode: 'create', record: null })
+          projectIssueForm.resetFields()
+        }}
+        destroyOnHidden
+      >
+        {projectIssueModal.record ? (
+          <div className="pd-issue-modal-head">
+            <Text strong>{projectIssueModal.record.issueCode} · {projectIssueModal.record.issueTitle}</Text>
+            <Text type="secondary">
+              当前状态：{ISSUE_STATUS[projectIssueModal.record.issueStatus]?.text || projectIssueModal.record.issueStatus}
+            </Text>
+          </div>
+        ) : null}
+        <Form form={projectIssueForm} layout="vertical" preserve={false} disabled={projectIssueSaving}>
+          {['verify', 'close'].includes(projectIssueModal.mode) ? (
+            <Form.Item
+              name="resolution"
+              label={projectIssueModal.mode === 'close' ? '验证结论与关闭说明' : '处理结果与验证说明'}
+              rules={[{ required: true, whitespace: true, message: '请填写处理结果，便于验证与关闭' }]}
+            >
+              <Input.TextArea rows={4} maxLength={1000} showCount placeholder="例如：已更换传感器并连续复测 3 次，数据恢复正常" />
+            </Form.Item>
+          ) : (
+            <>
+              {projectIssueModal.mode !== 'assign' ? (
+                <>
+                  <Form.Item
+                    name="issueTitle"
+                    label="问题标题"
+                    rules={[{ required: true, whitespace: true, message: '请填写问题标题' }]}
+                  >
+                    <Input placeholder="如：调试阶段发现伺服报警" maxLength={200} />
+                  </Form.Item>
+                  <Row gutter={12}>
+                    <Col span={12}>
+                      <Form.Item name="issueType" label="问题类型">
+                        <Select
+                          options={Object.entries(ISSUE_TYPE).map(([value, label]) => ({ value, label }))}
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item name="severity" label="严重程度">
+                        <Select
+                          options={Object.entries(SEVERITY).map(([value, meta]) => ({
+                            value,
+                            label: meta.text,
+                          }))}
+                        />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                </>
+              ) : null}
+              <Row gutter={12}>
+                <Col span={12}>
+                  <Form.Item
+                    name="ownerUserId"
+                    label="责任人"
+                    rules={
+                      projectIssueModal.mode === 'assign'
+                        ? [{ required: true, message: '请选择责任人' }]
+                        : []
+                    }
+                  >
+                    <Select
+                      showSearch
+                      allowClear
+                      optionFilterProp="label"
+                      placeholder="从项目成员中选择"
+                      options={members.map((m) => ({
+                        value: m.user?.id,
+                        label: `${m.user?.realName || '—'}（${m.role?.roleName || '项目成员'}）`,
+                      }))}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item name="expectedResolveAt" label="期望关闭日期">
+                    <DatePicker style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              {projectIssueModal.mode !== 'assign' ? (
+                <>
+                  <Form.Item name="issueDescription" label="问题描述">
+                    <Input.TextArea rows={3} maxLength={1000} showCount placeholder="发生环节、现象、影响与初步判断" />
+                  </Form.Item>
+                  <Form.Item name="customerVisible" label="客户可见" valuePropName="checked">
+                    <Switch checkedChildren="可见" unCheckedChildren="内部" />
+                  </Form.Item>
+                </>
+              ) : null}
+            </>
+          )}
+        </Form>
+      </Modal>
     </>
   )
 
@@ -5766,7 +6411,7 @@ export default function ProjectDetail() {
       </div>
 
       <Card className="pd-tabs-card" styles={{ body: { padding: '4px 20px 20px' } }}>
-        <Tabs activeKey={tabKey} onChange={setTabKey} items={tabItems} />
+        <Tabs activeKey={activeTabKey} onChange={setTabKey} items={visibleTabItems} />
       </Card>
 
       {docModals}

@@ -20,7 +20,7 @@ export default function Placeholder({ title }) {
         </Paragraph>
       </div>
 
-      <Card bordered={false}>
+      <Card>
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={

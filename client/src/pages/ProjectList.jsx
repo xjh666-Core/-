@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   App as AntdApp,
   Avatar,
@@ -37,9 +37,16 @@ import {
 } from '@ant-design/icons'
 import ReactECharts from 'echarts-for-react'
 import dayjs from 'dayjs'
-import { createProject, fetchProjectDetail, fetchProjectStats, fetchProjects } from '@/api/project'
+import {
+  createProject,
+  fetchProjectDetail,
+  fetchProjectStats,
+  fetchProjects,
+  updateProject,
+  updateProjectStatus,
+} from '@/api/project'
 import { fetchCustomers } from '@/api/customer'
-import { getUser } from '@/utils/auth'
+import { getUser, hasRole } from '@/utils/auth'
 
 const { Text } = Typography
 
@@ -86,12 +93,20 @@ function riskDueText(daysLeft) {
 }
 
 export default function ProjectList() {
-  const { message } = AntdApp.useApp()
+  const { message, modal } = AntdApp.useApp()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
 
   const [stats, setStats] = useState(null)
   const [tab, setTab] = useState('ALL')
-  const [keyword, setKeyword] = useState('')
+  const [keyword, setKeyword] = useState(() => searchParams.get('keyword') || '')
+
+  // 顶栏搜索或通知跳转会带上 keyword 查询参数，这里同步到筛选条件
+  useEffect(() => {
+    const next = searchParams.get('keyword') || ''
+    setKeyword(next)
+    setPage(1)
+  }, [searchParams])
   const [projectType, setProjectType] = useState(undefined)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
@@ -104,6 +119,13 @@ export default function ProjectList() {
   const [createOpen, setCreateOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [form] = Form.useForm()
+
+  const [editOpen, setEditOpen] = useState(false)
+  const [editRecord, setEditRecord] = useState(null)
+  const [editLoading, setEditLoading] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [editForm] = Form.useForm()
+  const canManageProject = hasRole('ADMIN', 'PROJECT_MANAGER')
 
   const [detailOpen, setDetailOpen] = useState(false)
   const [detail, setDetail] = useState(null)
@@ -187,6 +209,66 @@ export default function ProjectList() {
     }
   }
 
+  const openEdit = async (record) => {
+    setEditOpen(true)
+    setEditLoading(true)
+    setEditRecord(record)
+    try {
+      const detail = await fetchProjectDetail(record.id)
+      setEditRecord(detail)
+      editForm.setFieldsValue({
+        projectName: detail.projectName,
+        customerId: detail.customerId,
+        projectType: detail.projectType,
+        startDate: detail.startDate ? dayjs(detail.startDate) : null,
+        plannedDeliveryDate: detail.plannedDeliveryDate ? dayjs(detail.plannedDeliveryDate) : null,
+        contractNo: detail.contractNo || '',
+        contractAmount: detail.contractAmount ? Number(detail.contractAmount) : null,
+        projectDescription: detail.projectDescription || '',
+      })
+    } catch {
+      setEditOpen(false)
+    } finally {
+      setEditLoading(false)
+    }
+  }
+
+  const submitEdit = async () => {
+    try {
+      const values = await editForm.validateFields()
+      setEditing(true)
+      await updateProject(editRecord.id, {
+        ...values,
+        startDate: values.startDate.format('YYYY-MM-DD'),
+        plannedDeliveryDate: values.plannedDeliveryDate.format('YYYY-MM-DD'),
+      })
+      message.success('项目信息已更新')
+      setEditOpen(false)
+      setEditRecord(null)
+      await Promise.all([loadStats(), loadList()])
+    } catch (e) {
+      // 表单校验失败不提示，接口错误由拦截器统一提示
+    } finally {
+      setEditing(false)
+    }
+  }
+
+  const toggleProjectStatus = (record) => {
+    const closing = record.projectStatus !== 'CLOSED'
+    modal.confirm({
+      title: closing ? '关闭项目' : '重新开启项目',
+      content: closing
+        ? `确认关闭「${record.projectName}」？关闭后项目进入已关闭台账，仍可查看历史数据。`
+        : `确认重新开启「${record.projectName}」？项目将回到进行中状态。`,
+      okText: closing ? '关闭项目' : '重新开启',
+      okButtonProps: closing ? { danger: true } : undefined,
+      onOk: async () => {
+        await updateProjectStatus(record.id, closing ? 'CLOSED' : 'IN_PROGRESS')
+        message.success(closing ? '项目已关闭' : '项目已重新开启')
+        await Promise.all([loadStats(), loadList()])
+      },
+    })
+  }
   const tabCounts = stats?.tabCounts || {}
   const deliveryRate = stats?.deliveryRate ?? 0
   const projectTotal = stats?.total ?? 0
@@ -431,17 +513,30 @@ export default function ProjectList() {
       render: (_, record) => (
         <Space size={4} className="project-actions">
           <a onClick={() => navigate(`/project/${record.id}`)}>详情</a>
-          <a onClick={() => message.info('编辑项目：下一步开发')}>编辑</a>
+          {canManageProject ? <a onClick={() => openEdit(record)}>编辑</a> : null}
           <Dropdown
             menu={{
               items: [
                 { key: 'preview', label: '快速预览' },
-                { key: 'edit', label: '编辑项目信息' },
-                { key: 'members', label: '维护项目成员' },
-                { key: 'archive', label: '归档 / 关闭项目' },
+                ...(canManageProject
+                  ? [
+                      { key: 'edit', label: '编辑项目信息' },
+                      { key: 'members', label: '维护项目成员' },
+                      {
+                        key: 'status',
+                        label: record.projectStatus === 'CLOSED' ? '重新开启项目' : '关闭项目',
+                        danger: record.projectStatus !== 'CLOSED',
+                      },
+                    ]
+                  : []),
               ],
-              onClick: ({ key }) =>
-                key === 'preview' ? openDetail(record) : message.info('该功能下一步开发'),
+              onClick: ({ key }) => {
+                if (key === 'preview') return openDetail(record)
+                if (key === 'edit') return openEdit(record)
+                if (key === 'members') return navigate(`/project/${record.id}?tab=members`)
+                if (key === 'status') return toggleProjectStatus(record)
+                return null
+              },
             }}
           >
             <a>
@@ -682,6 +777,93 @@ export default function ProjectList() {
             plannedDeliveryDate: dayjs().add(60, 'day'),
           }}
         >
+          <Form.Item
+            name="projectName"
+            label="项目名称"
+            rules={[{ required: true, message: '请输入项目名称' }]}
+          >
+            <Input placeholder="如：自动化生产线项目" maxLength={100} allowClear />
+          </Form.Item>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="customerId" label="客户" rules={[{ required: true, message: '请选择客户' }]}>
+                <Select
+                  showSearch
+                  allowClear
+                  placeholder="选择客户"
+                  optionFilterProp="label"
+                  options={customers.map((c) => ({
+                    value: c.id,
+                    label: `${c.customerName}${c.city ? `（${c.city}）` : ''}`,
+                  }))}
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="projectType" label="项目类型">
+                <Select options={PROJECT_TYPES.map((t) => ({ value: t, label: t }))} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item
+                name="startDate"
+                label="计划开始日期"
+                rules={[{ required: true, message: '请选择开始日期' }]}
+              >
+                <DatePicker style={{ width: '100%' }} allowClear={false} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item
+                name="plannedDeliveryDate"
+                label="计划交付日期"
+                rules={[{ required: true, message: '请选择交付日期' }]}
+              >
+                <DatePicker style={{ width: '100%' }} allowClear={false} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="contractNo" label="合同编号">
+                <Input placeholder="如 HT-2026-013" allowClear />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="contractAmount" label="合同金额（元）">
+                <InputNumber min={0} style={{ width: '100%' }} placeholder="如 1200000" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Form.Item name="projectDescription" label="项目描述">
+            <Input.TextArea rows={3} maxLength={500} showCount placeholder="设备组成、工艺要求、交付范围等" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 编辑项目 */}
+      <Modal
+        open={editOpen}
+        title={`编辑项目${editRecord ? ` · ${editRecord.projectCode}` : ''}`}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={editing}
+        width={640}
+        onOk={submitEdit}
+        onCancel={() => {
+          setEditOpen(false)
+          setEditRecord(null)
+          editForm.resetFields()
+        }}
+        destroyOnHidden
+      >
+        <Form form={editForm} layout="vertical" preserve={false} disabled={editLoading}>
           <Form.Item
             name="projectName"
             label="项目名称"

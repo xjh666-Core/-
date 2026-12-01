@@ -5,8 +5,19 @@ import Home from '@/pages/Home'
 import Placeholder from '@/pages/Placeholder'
 import ProjectList from '@/pages/ProjectList'
 import ProjectDetail from '@/pages/ProjectDetail'
+import ProjectProgress from '@/pages/ProjectProgress'
+import CalendarKanban from '@/pages/CalendarKanban'
 import ApprovalCenter from '@/pages/ApprovalCenter'
 import TaskCenter from '@/pages/TaskCenter'
+import MaterialCenter from '@/pages/MaterialCenter'
+import ProductionCenter from '@/pages/ProductionCenter'
+import QualityCenter from '@/pages/QualityCenter'
+import DeliveryCenter from '@/pages/DeliveryCenter'
+import AcceptanceCenter from '@/pages/AcceptanceCenter'
+import ReportCenter from '@/pages/ReportCenter'
+import SystemCenter from '@/pages/SystemCenter'
+import Profile from '@/pages/Profile'
+import AccountSettings from '@/pages/AccountSettings'
 import RequirePermission from '@/components/RequirePermission'
 import { menus } from '@/layout/menuConfig'
 import { getToken } from '@/utils/auth'
@@ -44,27 +55,58 @@ export default function AppRoutes() {
         {/* 首页对所有角色开放 */}
         <Route path="home" element={<Home />} />
 
+        {/* 个人中心与账号设置：仅要求登录，不绑菜单权限 */}
+        <Route path="profile" element={<Profile />} />
+        <Route path="settings" element={<AccountSettings />} />
+
         {menus
           .filter((m) => m.key !== 'home')
-          .map((m) => (
-            <Route
-              key={m.key}
-              path={m.path.replace(/^\//, '')}
-              element={
-                <RequirePermission permission={menuPerm(m.key)}>
-                  {m.key === 'project' ? (
-                    <ProjectList />
-                  ) : m.key === 'task' ? (
-                    <TaskCenter />
-                  ) : m.key === 'approval' ? (
-                    <ApprovalCenter />
+          .map((m) => {
+            const element =
+              m.key === 'project' ? (
+                <ProjectList />
+              ) : m.key === 'progress' ? (
+                <ProjectProgress />
+              ) : m.key === 'calendar' ? (
+                <CalendarKanban />
+              ) : m.key === 'task' ? (
+                <TaskCenter />
+              ) : m.key === 'approval' ? (
+                <ApprovalCenter />
+              ) : m.key === 'material' ? (
+                <MaterialCenter />
+              ) : m.key === 'production' ? (
+                <ProductionCenter />
+              ) : m.key === 'quality' ? (
+                <QualityCenter />
+              ) : m.key === 'delivery' ? (
+                <DeliveryCenter />
+              ) : m.key === 'acceptance' ? (
+                <AcceptanceCenter />
+              ) : m.key === 'report' ? (
+                <ReportCenter />
+              ) : m.key === 'system' ? (
+                <SystemCenter />
+              ) : (
+                <Placeholder title={m.label} />
+              )
+
+            return (
+              <Route
+                key={m.key}
+                path={m.path.replace(/^\//, '')}
+                element={
+                  m.key === 'calendar' ? (
+                    element
                   ) : (
-                    <Placeholder title={m.label} />
-                  )}
-                </RequirePermission>
-              }
-            />
-          ))}
+                    <RequirePermission permission={m.permission || menuPerm(m.key)}>
+                      {element}
+                    </RequirePermission>
+                  )
+                }
+              />
+            )
+          })}
 
         {/* 项目详情页（挂在「项目管理」菜单下授权） */}
         <Route

@@ -15,6 +15,7 @@ const {
   SysPermission,
   SysRolePermission,
   Customer,
+  CustomerUser,
   Project,
   ProjectMember,
   ProjectStage,
@@ -165,6 +166,7 @@ async function seed() {
       { department_code: 'BUSINESS', department_name: '商务部', sort_order: 6, supervisor_id: U.qianba.id, manager_id: U.qianba.id, description: '客户对接、报价、合同与结项确认' },
       { department_code: 'CUSTOMS', department_name: '关务组', sort_order: 7, supervisor_id: U.zhengjiu.id, manager_id: U.zhengjiu.id, description: '报关、物流与发运单证' },
       { department_code: 'DCC', department_name: '文控组', sort_order: 8, supervisor_id: U.shishi.id, manager_id: U.shishi.id, description: '图纸与 BOM 受控、版本发放' },
+      { department_code: 'IT', department_name: '信息技术部', sort_order: 9, supervisor_id: U.admin.id, manager_id: U.admin.id, description: '系统运维、账号与权限管理' },
     ],
     { returning: true },
   )
@@ -245,14 +247,14 @@ async function seed() {
     SOFTWARE_ENGINEER: ['home', 'project', 'task', 'production', 'quality'],
     TEST_ENGINEER: ['home', 'project', 'task', 'production', 'quality'],
     DCC: ['home', 'project', 'task', 'quality', 'approval'],
-    PROCESS_ENGINEER: ['home', 'task', 'production', 'quality'],
+    PROCESS_ENGINEER: ['home', 'project', 'task', 'production', 'quality'],
     PLANNER: ['home', 'project', 'task', 'production', 'report'],
     ASSEMBLER: ['home', 'task', 'production', 'quality'],
     DEBUGGER: ['home', 'task', 'production', 'quality'],
     QUALITY: ['home', 'project', 'task', 'quality', 'acceptance', 'report'],
-    SYSTEM_DOC: ['home', 'task', 'quality', 'approval'],
+    SYSTEM_DOC: ['home', 'project', 'task', 'quality', 'approval'],
     FINANCE: ['home', 'project', 'delivery', 'acceptance', 'approval', 'report'],
-    CUSTOMS: ['home', 'delivery', 'report'],
+    CUSTOMS: ['home', 'project', 'delivery', 'report'],
     AFTERSALES: ['home', 'project', 'delivery', 'acceptance'],
     CUSTOMER: ['home', 'acceptance'],
   }
@@ -287,18 +289,20 @@ async function seed() {
   ])
 
   await SysDepartmentUser.bulkCreate([
-    { department_id: depts[0].id, user_id: U.zhangsan.id, position_name: '项目经理', is_primary: 1, status: 1 },
-    { department_id: depts[0].id, user_id: U.lisi.id, position_name: '项目工程师', is_primary: 1, status: 1 },
-    { department_id: depts[2].id, user_id: U.wangwu.id, position_name: '采购工程师', is_primary: 1, status: 1 },
-    { department_id: depts[3].id, user_id: U.sunqi.id, position_name: '装配组长', is_primary: 1, status: 1 },
-    { department_id: depts[4].id, user_id: U.zhaoliu.id, position_name: '品质工程师', is_primary: 1, status: 1 },
-    { department_id: depts[5].id, user_id: U.qianba.id, position_name: '商务经理', is_primary: 1, status: 1 },
-    { department_id: depts[6].id, user_id: U.zhengjiu.id, position_name: '关务专员', is_primary: 1, status: 1 },
-    { department_id: depts[7].id, user_id: U.shishi.id, position_name: '文控专员', is_primary: 1, status: 1 },
-    { department_id: depts[1].id, user_id: U.sunshiyi.id, position_name: '软件工程师', is_primary: 1, status: 1 },
-    { department_id: depts[1].id, user_id: U.zhoushier.id, position_name: '测试工程师', is_primary: 1, status: 1 },
-    { department_id: depts[3].id, user_id: U.warehouse.id, position_name: '仓库管理员', is_primary: 1, status: 1 },
-    { department_id: depts[2].id, user_id: U.material.id, position_name: '物控专员', is_primary: 1, status: 1 },
+    { department_id: depts[8].id, user_id: U.admin.id, position_name: '系统管理员', is_primary: 1, status: 1, joined_at: '2024-03-01' },
+    { department_id: depts[0].id, user_id: U.zhangsan.id, position_name: '项目经理', is_primary: 1, status: 1, joined_at: '2024-06-15' },
+    { department_id: depts[0].id, user_id: U.lisi.id, position_name: '项目工程师', is_primary: 1, status: 1, joined_at: '2024-07-01' },
+    { department_id: depts[0].id, user_id: U.zhouba.id, position_name: '项目经理', is_primary: 1, status: 1, joined_at: '2025-01-06' },
+    { department_id: depts[2].id, user_id: U.wangwu.id, position_name: '采购工程师', is_primary: 1, status: 1, joined_at: '2023-09-01' },
+    { department_id: depts[3].id, user_id: U.sunqi.id, position_name: '装配组长', is_primary: 1, status: 1, joined_at: '2024-08-20' },
+    { department_id: depts[4].id, user_id: U.zhaoliu.id, position_name: '品质工程师', is_primary: 1, status: 1, joined_at: '2023-05-10' },
+    { department_id: depts[5].id, user_id: U.qianba.id, position_name: '商务经理', is_primary: 1, status: 1, joined_at: '2022-11-05' },
+    { department_id: depts[6].id, user_id: U.zhengjiu.id, position_name: '关务专员', is_primary: 1, status: 1, joined_at: '2024-02-18' },
+    { department_id: depts[7].id, user_id: U.shishi.id, position_name: '文控专员', is_primary: 1, status: 1, joined_at: '2023-12-01' },
+    { department_id: depts[1].id, user_id: U.sunshiyi.id, position_name: '软件工程师', is_primary: 1, status: 1, joined_at: '2025-03-10' },
+    { department_id: depts[1].id, user_id: U.zhoushier.id, position_name: '测试工程师', is_primary: 1, status: 1, joined_at: '2025-06-01' },
+    { department_id: depts[3].id, user_id: U.warehouse.id, position_name: '仓库管理员', is_primary: 1, status: 1, joined_at: '2024-04-12' },
+    { department_id: depts[2].id, user_id: U.material.id, position_name: '物控专员', is_primary: 1, status: 1, joined_at: '2024-05-08' },
   ])
 
   // ---------- 客户 ----------
@@ -310,6 +314,12 @@ async function seed() {
       { customer_code: 'C004', customer_name: '某某食品有限公司', customer_type: '企业', contact_person: '林经理', contact_phone: '13900000004', city: '珠海', created_by: U.zhangsan.id },
       { customer_code: 'C005', customer_name: '某某机械有限公司', customer_type: '企业', contact_person: '周经理', contact_phone: '13900000005', city: '中山', created_by: U.zhangsan.id },
     ],
+    { returning: true },
+  )
+
+  // 客户账号与客户主体绑定：客户只能看到并签收自己客户下的项目验收单
+  await CustomerUser.bulkCreate(
+    [{ customer_id: customers[0].id, user_id: U.chenjiu.id, is_primary_contact: 1, status: 1, created_at: new Date() }],
     { returning: true },
   )
 
@@ -485,6 +495,36 @@ async function seed() {
       reporter_user_id: U.lisi.id,
       owner_user_id: U.zhangsan.id,
       discovered_at: '2026-11-18 10:20:00',
+      expected_resolve_at: '2026-11-28 18:00:00',
+      customer_visible: 1,
+    },
+    {
+      project_id: projects[0].id,
+      issue_code: `${projects[0].project_code}-I02`,
+      issue_title: '联调节拍偏差',
+      issue_description: '连续运行节拍 48s/件，高于设计值 42s/件。',
+      issue_type: 'QUALITY',
+      severity: 'MEDIUM',
+      issue_status: 'CLOSED',
+      reporter_user_id: U.zhangsan.id,
+      owner_user_id: U.lisi.id,
+      discovered_at: '2026-11-10 09:20:00',
+      expected_resolve_at: '2026-11-15 18:00:00',
+      resolved_at: '2026-11-14 16:30:00',
+      resolution: '调整伺服加减速参数并复测，节拍恢复至 42s/件。',
+      customer_visible: 0,
+    },
+    {
+      project_id: projects[0].id,
+      issue_code: `${projects[0].project_code}-I03`,
+      issue_title: '安全光栅到货延迟',
+      issue_description: '安全光栅预计 11-26 到货，较计划晚 4 天，可能影响整线联调。',
+      issue_type: 'MATERIAL',
+      severity: 'HIGH',
+      issue_status: 'OPEN',
+      reporter_user_id: U.zhangsan.id,
+      owner_user_id: U.wangwu.id,
+      discovered_at: '2026-11-18 14:10:00',
       expected_resolve_at: '2026-11-28 18:00:00',
       customer_visible: 1,
     },
@@ -1183,18 +1223,25 @@ async function seed() {
         // 收货后生成 IQC：已收完的判定合格并入库；部分收货保持待检，用于演示品质判定
         if (['RECEIVED', 'PARTIAL'].includes(poStatus)) {
           const passed = poStatus === 'RECEIVED' || poSeq === 4
+          // 保留一条历史不合格记录，避免质量报表出现 100% 合格率的“理想数据”
+          const failed = p.project_code === 'PRJ-202611-007' && poSeq === 1
+          const totalQty = poItemRows.reduce((sum, row) => sum + Number(row.received_qty || 0), 0)
           const iqc = await IncomingInspection.create({
             project_id: p.id,
             po_id: po.id,
             inspection_code: `${po.po_code}-IQC01`,
-            inspection_status: passed ? 'PASSED' : 'PENDING',
-            total_qty: poItemRows.reduce((sum, row) => sum + Number(row.received_qty || 0), 0),
-            pass_qty: passed ? poItemRows.reduce((sum, row) => sum + Number(row.received_qty || 0), 0) : 0,
-            ng_qty: 0,
-            inspector_id: passed ? U.zhaoliu.id : null,
+            inspection_status: failed ? 'FAILED' : passed ? 'PASSED' : 'PENDING',
+            total_qty: totalQty,
+            pass_qty: failed ? Math.max(0, totalQty - 1) : passed ? totalQty : 0,
+            ng_qty: failed ? 1 : 0,
+            inspector_id: passed || failed ? U.zhaoliu.id : null,
             received_at: '2026-11-20 10:00:00',
-            inspected_at: passed ? '2026-11-20 14:30:00' : null,
-            remark: passed ? '外观、规格与数量抽检合格，同意入库。' : '部分到货，待品质 IQC 判定。',
+            inspected_at: passed || failed ? '2026-11-20 14:30:00' : null,
+            remark: failed
+              ? '抽检发现 1 件表面划伤，判定不合格，已通知供应商换货。'
+              : passed
+                ? '外观、规格与数量抽检合格，同意入库。'
+                : '部分到货，待品质 IQC 判定。',
           })
           await IncomingInspectionItem.bulkCreate(
             poItemRows.map((row, i) => ({
@@ -1205,10 +1252,10 @@ async function seed() {
               spec_model: row.spec_model,
               unit: row.unit,
               received_qty: row.received_qty,
-              pass_qty: passed ? row.received_qty : 0,
-              ng_qty: 0,
+              pass_qty: failed ? Math.max(0, Number(row.received_qty || 0) - 1) : passed ? row.received_qty : 0,
+              ng_qty: failed ? 1 : 0,
               unit_price: row.unit_price,
-              result: passed ? 'PASS' : 'PENDING',
+              result: failed ? 'FAIL' : passed ? 'PASS' : 'PENDING',
               sort_order: i + 1,
             })),
           )
@@ -1337,3 +1384,4 @@ seed()
     await sequelize.close()
     process.exit(1)
   })
+

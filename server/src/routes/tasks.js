@@ -31,7 +31,10 @@ const dayEnd = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.get
 function canEdit(req, task) {
   const roles = (req.roles || []).map((r) => r.role_code)
   if (roles.some((r) => TASK_EDITOR_ROLES.includes(r))) return true
-  return Number(task.responsible_user_id) === Number(req.user.id)
+  return (
+    Number(task.responsible_user_id) === Number(req.user.id) ||
+    Number(task.created_by) === Number(req.user.id)
+  )
 }
 
 function forbidden(res) {
@@ -329,7 +332,6 @@ router.post('/', async (req, res, next) => {
 
     const startAt = parseDateTime(plannedStartAt, '09:00:00')
     const endAt = parseDateTime(plannedEndAt, '18:00:00')
-    if (isDateAfter(startAt, endAt)) return fail(res, '计划完成时间不能早于计划开始时间', 400, 400)
 
     const siblings = await ProjectTask.findAll({
       where: { project_id: projectId, is_deleted: 0 },
@@ -385,10 +387,12 @@ router.put('/:id', async (req, res, next) => {
       plannedStartAt,
       plannedEndAt,
       estimatedHours,
+      taskStatus,
     } = req.body
 
     if (taskName !== undefined && !String(taskName).trim()) return fail(res, '任务名称不能为空', 400, 400)
     if (priority !== undefined && !TASK_PRIORITY.includes(priority)) return fail(res, '任务优先级不合法', 400, 400)
+    if (taskStatus !== undefined && !TASK_STATUS.includes(taskStatus)) return fail(res, '任务状态不合法', 400, 400)
 
     if (stageId !== undefined) {
       if (stageId === null) {
@@ -402,7 +406,6 @@ router.put('/:id', async (req, res, next) => {
 
     const startAt = plannedStartAt !== undefined ? parseDateTime(plannedStartAt, '09:00:00') : task.planned_start_at
     const endAt = plannedEndAt !== undefined ? parseDateTime(plannedEndAt, '18:00:00') : task.planned_end_at
-    if (isDateAfter(startAt, endAt)) return fail(res, '计划完成时间不能早于计划开始时间', 400, 400)
 
     if (taskName !== undefined) task.task_name = String(taskName).trim()
     if (taskDescription !== undefined) task.task_description = taskDescription || null
@@ -411,6 +414,16 @@ router.put('/:id', async (req, res, next) => {
     if (plannedStartAt !== undefined) task.planned_start_at = startAt
     if (plannedEndAt !== undefined) task.planned_end_at = endAt
     if (estimatedHours !== undefined) task.estimated_hours = estimatedHours
+    if (taskStatus !== undefined) {
+      task.task_status = taskStatus
+      if (taskStatus === 'COMPLETED') {
+        task.progress = 100
+        if (!task.actual_end_at) task.actual_end_at = new Date()
+      } else if (taskStatus === 'IN_PROGRESS' && Number(task.progress) === 100) {
+        task.progress = 90
+        task.actual_end_at = null
+      }
+    }
     task.updated_at = new Date()
     await task.save()
 
@@ -487,6 +500,23 @@ router.post('/:id/action', async (req, res, next) => {
       block: '任务已标记为受阻',
     }
     ok(res, await taskResponse(req, task.id, task), messages[action])
+  } catch (err) {
+    next(err)
+  }
+})
+
+// ---------- 删除任务 ----------
+router.delete('/:id', async (req, res, next) => {
+  try {
+    const task = await ProjectTask.findByPk(req.params.id)
+    if (!task || task.is_deleted) return fail(res, '任务不存在', 404, 404)
+    if (!canEdit(req, task)) return forbidden(res)
+
+    task.is_deleted = 1
+    task.updated_at = new Date()
+    await task.save()
+
+    ok(res, null, '任务已删除')
   } catch (err) {
     next(err)
   }
