@@ -27,6 +27,8 @@ import {
 } from 'antd'
 import {
   CheckCircleOutlined,
+  CloudDownloadOutlined,
+  CloudUploadOutlined,
   DownOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
@@ -39,32 +41,59 @@ import ReactECharts from 'echarts-for-react'
 import dayjs from 'dayjs'
 import {
   createProject,
+  downloadTemplate,
   fetchProjectDetail,
   fetchProjectStats,
   fetchProjects,
+  importProjects,
   updateProject,
   updateProjectStatus,
 } from '@/api/project'
-import { fetchCustomers } from '@/api/customer'
 import { getUser, hasRole } from '@/utils/auth'
 
 const { Text } = Typography
 
 /** 项目状态展示口径 */
 const STATUS_META = {
-  DRAFT: { text: '未开始', color: '#8c9bb0' },
-  IN_PROGRESS: { text: '进行中', color: '#16b364' },
-  COMPLETED: { text: '已完成', color: '#2f6bff' },
-  DELAYED: { text: '延期', color: '#f79009' },
-  CLOSED: { text: '已关闭', color: '#98a2b3' },
+  '方案中': { text: '方案中', color: 'processing', dot: '#1890ff' },
+  '方案': { text: '方案中', color: 'processing', dot: '#1890ff' },
+  '待工程出图纸下 BOM': { text: '待出图', color: 'warning', dot: '#faad14' },
+  '待工程出图纸下BOM': { text: '待出图', color: 'warning', dot: '#faad14' },
+  '待料中': { text: '待料中', color: 'warning', dot: '#faad14' },
+  '装配中': { text: '装配中', color: 'processing', dot: '#1890ff' },
+  '调试中': { text: '调试中', color: 'processing', dot: '#1890ff' },
+  '待出货': { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  '待客户通知出货': { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  '待PO出货': { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  '已出货待入区': { text: '待入区', color: 'cyan', dot: '#13c2c2' },
+  '已出货，待入区': { text: '待入区', color: 'cyan', dot: '#13c2c2' },
+  '已出货': { text: '已出货', color: 'success', dot: '#52c41a' },
+  '已完成': { text: '已出货', color: 'success', dot: '#52c41a' },
+  '结束': { text: '已出货', color: 'success', dot: '#52c41a' },
+  // 英文 Key 兼容
+  CONCEPT: { text: '方案中', color: 'processing', dot: '#1890ff' },
+  PENDING_DRAWING: { text: '待出图', color: 'warning', dot: '#faad14' },
+  PENDING_MATERIAL: { text: '待料中', color: 'warning', dot: '#faad14' },
+  ASSEMBLING: { text: '装配中', color: 'processing', dot: '#1890ff' },
+  DEBUGGING: { text: '调试中', color: 'processing', dot: '#1890ff' },
+  PENDING_SHIPMENT: { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  SHIPPED_PENDING_ENTRY: { text: '待入区', color: 'cyan', dot: '#13c2c2' },
+  SHIPPED: { text: '已出货', color: 'success', dot: '#52c41a' },
+  COMPLETED: { text: '已出货', color: 'success', dot: '#52c41a' },
+  DELAYED: { text: '延期', color: 'orange', dot: '#f79009' },
+  CLOSED: { text: '已关闭', color: 'default', dot: '#98a2b3' },
 }
 
-const TYPE_COLOR = {
-  自动化设备: 'blue',
-  检测设备: 'purple',
-  机器人: 'cyan',
-  包装设备: 'green',
-  加工设备: 'geekblue',
+const RISK_LEVEL_COLOR = {
+  HIGH: 'error',
+  MEDIUM: 'warning',
+  LOW: 'success',
+}
+
+const PROGRESS_STATUS_COLOR = {
+  NORMAL: 'success',
+  DELAYED: 'error',
+  URGENT: 'warning',
 }
 
 const TASK_STATUS_TEXT = {
@@ -77,13 +106,15 @@ const TASK_STATUS_TEXT = {
 
 const TAB_ITEMS = [
   { key: 'ALL', label: '全部项目' },
-  { key: 'IN_PROGRESS', label: '进行中' },
-  { key: 'COMPLETED', label: '已完成' },
-  { key: 'DELAYED', label: '延期' },
-  { key: 'CLOSED', label: '已关闭' },
+  { key: '方案中', label: '方案中' },
+  { key: '待出图', label: '待出图' },
+  { key: '待料中', label: '待料中' },
+  { key: '装配中', label: '装配中' },
+  { key: '调试中', label: '调试中' },
+  { key: '待出货', label: '待出货' },
+  { key: '待入区', label: '待入区' },
+  { key: '已出货', label: '已出货' },
 ]
-
-const PROJECT_TYPES = ['自动化设备', '检测设备', '机器人', '包装设备', '加工设备']
 
 function riskDueText(daysLeft) {
   if (daysLeft === null || daysLeft === undefined) return ''
@@ -107,7 +138,6 @@ export default function ProjectList() {
     setKeyword(next)
     setPage(1)
   }, [searchParams])
-  const [projectType, setProjectType] = useState(undefined)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [rows, setRows] = useState([])
@@ -115,9 +145,9 @@ export default function ProjectList() {
   const [loading, setLoading] = useState(false)
   const [selectedKeys, setSelectedKeys] = useState([])
 
-  const [customers, setCustomers] = useState([])
   const [createOpen, setCreateOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [form] = Form.useForm()
 
   const [editOpen, setEditOpen] = useState(false)
@@ -147,7 +177,6 @@ export default function ProjectList() {
         pageSize: override.pageSize ?? pageSize,
         status: override.status ?? tab,
         keyword: override.keyword ?? (keyword || undefined),
-        projectType: override.projectType ?? projectType,
       })
       setRows(data.list || [])
       setTotal(data.total || 0)
@@ -161,15 +190,12 @@ export default function ProjectList() {
 
   useEffect(() => {
     loadStats()
-    fetchCustomers()
-      .then((list) => setCustomers(list || []))
-      .catch(() => {})
   }, [])
 
   useEffect(() => {
     loadList()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, page, pageSize, keyword, projectType])
+  }, [tab, page, pageSize, keyword])
 
   const openDetail = async (record) => {
     setDetailOpen(true)
@@ -218,8 +244,6 @@ export default function ProjectList() {
       setEditRecord(detail)
       editForm.setFieldsValue({
         projectName: detail.projectName,
-        customerId: detail.customerId,
-        projectType: detail.projectType,
         startDate: detail.startDate ? dayjs(detail.startDate) : null,
         plannedDeliveryDate: detail.plannedDeliveryDate ? dayjs(detail.plannedDeliveryDate) : null,
         contractNo: detail.contractNo || '',
@@ -269,6 +293,49 @@ export default function ProjectList() {
       },
     })
   }
+
+  const handleDownloadTemplate = async () => {
+    try {
+      const blob = await downloadTemplate()
+      const url = window.URL.createObjectURL(new Blob([blob]))
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', '项目导入模板.xlsx')
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } catch (e) {
+      // 错误已处理
+    }
+  }
+
+  const handleImport = () => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.xlsx, .xls'
+    input.onchange = async (e) => {
+      const file = e.target.files[0]
+      if (!file) return
+      
+      modal.confirm({
+        title: '确认导入',
+        content: '导入 Excel 将会覆盖现有项目数据（基于代号匹配或全量更新），是否继续？',
+        onOk: async () => {
+          setImporting(true)
+          try {
+            const res = await importProjects(file)
+            message.success(res.message || '导入成功')
+            await Promise.all([loadStats(), loadList()])
+          } catch (err) {
+            // 错误已处理
+          } finally {
+            setImporting(false)
+          }
+        }
+      })
+    }
+    input.click()
+  }
   const tabCounts = stats?.tabCounts || {}
   const deliveryRate = stats?.deliveryRate ?? 0
   const projectTotal = stats?.total ?? 0
@@ -281,7 +348,7 @@ export default function ProjectList() {
       icon: <ProjectOutlined />,
       iconBg: 'linear-gradient(135deg,#e8f0ff,#d6e4ff)',
       iconColor: '#2f6bff',
-      foot: `${stats?.typeDistribution?.length || 0} 类项目`,
+      foot: `${stats?.statusDistribution?.length || 0} 种阶段状态`,
       footColor: '#6b7a90',
     },
     {
@@ -311,7 +378,7 @@ export default function ProjectList() {
       icon: <CheckCircleOutlined />,
       iconBg: 'linear-gradient(135deg,#eaf1ff,#dbe8ff)',
       iconColor: '#2f6bff',
-      foot: `交付率 ${deliveryRate}%`,
+      foot: `出货率 ${deliveryRate}%`,
       footColor: '#2f6bff',
     },
   ]
@@ -370,8 +437,8 @@ export default function ProjectList() {
   }, [stats])
 
   const pieOption = useMemo(() => {
-    const items = stats?.typeDistribution || []
-    const colors = ['#2f6bff', '#8b5cf6', '#12b76a', '#f79009', '#0ea5e9', '#94a3b8']
+    const items = stats?.statusDistribution || []
+    const colors = ['#2f6bff', '#8b5cf6', '#12b76a', '#f79009', '#0ea5e9', '#94a3b8', '#722ed1', '#13c2c2', '#52c41a']
     return {
       tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 个 ({d}%)' },
       legend: {
@@ -380,18 +447,18 @@ export default function ProjectList() {
         top: 'middle',
         itemWidth: 8,
         itemHeight: 8,
-        itemGap: 14,
+        itemGap: 10,
         icon: 'circle',
-        textStyle: { color: '#4a5a70', fontSize: 12 },
+        textStyle: { color: '#4a5a70', fontSize: 11 },
         formatter: (name) => {
-          const hit = items.find((t) => t.type === name)
-          return `${name}    ${hit ? hit.percent : 0}%`
+          const hit = items.find((t) => t.label === name)
+          return `${name.slice(0, 8)}    ${hit ? hit.percent : 0}%`
         },
       },
       title: {
         text: String(stats?.total ?? 0),
         subtext: '项目总数',
-        left: '32%',
+        left: '30%',
         top: '38%',
         textAlign: 'center',
         textStyle: { fontSize: 22, fontWeight: 700, color: '#12294a' },
@@ -401,13 +468,13 @@ export default function ProjectList() {
         {
           type: 'pie',
           radius: ['45%', '70%'],
-          center: ['33%', '50%'],
+          center: ['31%', '50%'],
           avoidLabelOverlap: true,
           itemStyle: { borderColor: '#fff', borderWidth: 2, borderRadius: 4 },
           label: { show: false },
           labelLine: { show: false },
           data: items.map((t, i) => ({
-            name: t.type,
+            name: t.label,
             value: t.count,
             itemStyle: { color: colors[i % colors.length] },
           })),
@@ -418,42 +485,105 @@ export default function ProjectList() {
 
   const columns = [
     {
-      title: '项目编号',
+      title: '项目专案',
       dataIndex: 'projectCode',
       width: 130,
-      render: (v) => <Text strong>{v}</Text>,
-    },
-    {
-      title: '项目名称',
-      dataIndex: 'projectName',
-      width: 170,
-      ellipsis: true,
+      fixed: 'left',
+      align: 'center',
       render: (v, record) => (
-        <a className="project-name-link" onClick={() => navigate(`/project/${record.id}`)} title={v}>
-          {v}
+        <a className="project-name-link" onClick={() => navigate(`/project/${record.id}`)}>
+          <Text strong>{v}</Text>
         </a>
       ),
     },
     {
-      title: '客户名称',
-      dataIndex: 'customerName',
+      title: '项目名称',
+      dataIndex: 'projectName',
+      width: 250,
+      ellipsis: true,
+    },
+    {
+      title: '项目号',
+      dataIndex: 'projectNo',
+      width: 120,
+      align: 'center',
+    },
+    {
+      title: '数量',
+      dataIndex: 'quantity',
+      width: 80,
+      align: 'center',
+    },
+    {
+      title: '出货地点',
+      dataIndex: 'shippingLocation',
       width: 150,
       ellipsis: true,
     },
     {
-      title: '项目类型',
-      dataIndex: 'projectType',
-      width: 95,
-      render: (v) => (v ? <Tag color={TYPE_COLOR[v] || 'default'}>{v}</Tag> : '—'),
+      title: '出货国家',
+      dataIndex: 'shippingCountry',
+      width: 100,
+      align: 'center',
     },
     {
-      title: '项目阶段',
+      title: 'PA',
+      dataIndex: 'paName',
+      width: 100,
+      align: 'center',
+    },
+    {
+      title: 'PM',
+      dataIndex: 'managerName',
+      width: 100,
+      align: 'center',
+    },
+    {
+      title: '项目状态',
+      dataIndex: 'projectStatus',
+      width: 160,
+      align: 'center',
+      render: (v) => {
+        const meta = STATUS_META[v] || { text: v, color: 'default', dot: '#8c9bb0' }
+        return (
+          <Tag color={meta.color || 'blue'}>{meta.text}</Tag>
+        )
+      },
+    },
+    {
+      title: '风险等级',
+      dataIndex: 'riskLevel',
+      width: 100,
+      align: 'center',
+      render: (value) => {
+        const color = RISK_LEVEL_COLOR[value]
+        if (color) {
+          return <Tag color={color}>{value === 'HIGH' ? '高' : value === 'MEDIUM' ? '中' : '低'}</Tag>
+        }
+        let tagColor = 'success'
+        if (value?.includes('高')) tagColor = 'error'
+        if (value?.includes('中')) tagColor = 'warning'
+        return <Tag color={tagColor}>{value}</Tag>
+      },
+    },
+    {
+      title: 'ETA',
+      dataIndex: 'eta',
+      width: 110,
+      align: 'center',
+    },
+    {
+      title: '项目进度',
       dataIndex: 'progress',
       width: 165,
+      align: 'center',
       render: (progress, record) => (
+
         <div className="stage-cell">
           <div className="stage-cell-top">
-            <span className="stage-name">{record.currentStage}</span>
+            <Text type="secondary" ellipsis title={record.currentStage} style={{ maxWidth: 90, fontSize: 12 }}>
+              {record.currentStage}
+            </Text>
             <span className="stage-pct">{progress}%</span>
           </div>
           <Progress
@@ -464,45 +594,6 @@ export default function ProjectList() {
             trailColor="#eef3fb"
           />
         </div>
-      ),
-    },
-    {
-      title: '计划交付',
-      dataIndex: 'plannedDeliveryDate',
-      width: 105,
-      sorter: (a, b) => String(a.plannedDeliveryDate).localeCompare(String(b.plannedDeliveryDate)),
-    },
-    {
-      title: '实际交付',
-      dataIndex: 'actualDeliveryDate',
-      width: 105,
-      render: (v) => v || '—',
-    },
-    {
-      title: '项目状态',
-      dataIndex: 'projectStatus',
-      width: 95,
-      render: (v) => {
-        const meta = STATUS_META[v] || { text: v, color: '#8c9bb0' }
-        return (
-          <span className="project-status">
-            <span className="status-dot" style={{ background: meta.color }} />
-            {meta.text}
-          </span>
-        )
-      },
-    },
-    {
-      title: '负责人',
-      dataIndex: 'managerName',
-      width: 100,
-      render: (v) => (
-        <Space size={6}>
-          <Avatar size={24} style={{ background: '#2f6bff', fontSize: 12 }}>
-            {(v || '—').slice(0, 1)}
-          </Avatar>
-          <span>{v || '—'}</span>
-        </Space>
       ),
     },
     {
@@ -616,21 +707,10 @@ export default function ProjectList() {
               {selectedKeys.length > 0 && <Text type="secondary">已选 {selectedKeys.length} 项</Text>}
               <Input.Search
                 allowClear
-                placeholder="项目名称 / 编号 / 客户名称"
+                placeholder="项目名称 / 代号 / 项目号"
                 style={{ width: 240 }}
                 onSearch={(v) => {
                   setKeyword(v.trim())
-                  setPage(1)
-                }}
-              />
-              <Select
-                allowClear
-                placeholder="项目类型"
-                style={{ width: 130 }}
-                options={PROJECT_TYPES.map((t) => ({ value: t, label: t }))}
-                value={projectType}
-                onChange={(v) => {
-                  setProjectType(v)
                   setPage(1)
                 }}
               />
@@ -643,6 +723,31 @@ export default function ProjectList() {
               >
                 刷新
               </Button>
+              {canManageProject && (
+                <Dropdown
+                  menu={{
+                    items: [
+                      {
+                        key: 'import',
+                        label: '导入Excel文件',
+                        icon: <CloudUploadOutlined />,
+                        onClick: handleImport,
+                      },
+                      {
+                        key: 'template',
+                        label: '下载模板',
+                        icon: <CloudDownloadOutlined />,
+                        onClick: handleDownloadTemplate,
+                      },
+                    ],
+                  }}
+                  trigger={['hover']}
+                >
+                  <Button icon={<CloudUploadOutlined />} loading={importing}>
+                    导入项目 <DownOutlined style={{ fontSize: 10 }} />
+                  </Button>
+                </Dropdown>
+              )}
               <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建项目
               </Button>
@@ -656,7 +761,7 @@ export default function ProjectList() {
           loading={loading}
           columns={columns}
           dataSource={rows}
-          scroll={{ x: 1262 }}
+          scroll={{ x: 1900 }}
           rowSelection={{
             selectedRowKeys: selectedKeys,
             onChange: (keys) => setSelectedKeys(keys),
@@ -695,10 +800,10 @@ export default function ProjectList() {
         <Col xs={24} lg={8}>
           <Card
             className="stat-card"
-            title={<span className="card-title">项目类型分布</span>}
+            title={<span className="card-title">项目状态分布</span>}
             styles={{ body: { padding: '6px 16px 10px' } }}
           >
-            {stats?.typeDistribution?.length ? (
+            {stats?.statusDistribution?.length ? (
               <ReactECharts option={pieOption} style={{ height: 240 }} notMerge lazyUpdate />
             ) : (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无项目数据" />
@@ -728,9 +833,7 @@ export default function ProjectList() {
                     <div className="risk-row">
                       <Tag
                         bordered={false}
-                        color={
-                          item.level === 'HIGH' ? 'red' : item.level === 'MEDIUM' ? 'orange' : 'blue'
-                        }
+                        color={RISK_LEVEL_COLOR[item.level] || 'default'}
                       >
                         {item.levelLabel}
                       </Tag>
@@ -772,7 +875,6 @@ export default function ProjectList() {
           layout="vertical"
           preserve={false}
           initialValues={{
-            projectType: '自动化设备',
             startDate: dayjs(),
             plannedDeliveryDate: dayjs().add(60, 'day'),
           }}
@@ -784,28 +886,6 @@ export default function ProjectList() {
           >
             <Input placeholder="如：自动化生产线项目" maxLength={100} allowClear />
           </Form.Item>
-
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="customerId" label="客户" rules={[{ required: true, message: '请选择客户' }]}>
-                <Select
-                  showSearch
-                  allowClear
-                  placeholder="选择客户"
-                  optionFilterProp="label"
-                  options={customers.map((c) => ({
-                    value: c.id,
-                    label: `${c.customerName}${c.city ? `（${c.city}）` : ''}`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="projectType" label="项目类型">
-                <Select options={PROJECT_TYPES.map((t) => ({ value: t, label: t }))} />
-              </Form.Item>
-            </Col>
-          </Row>
 
           <Row gutter={12}>
             <Col span={12}>
@@ -874,28 +954,6 @@ export default function ProjectList() {
 
           <Row gutter={12}>
             <Col span={12}>
-              <Form.Item name="customerId" label="客户" rules={[{ required: true, message: '请选择客户' }]}>
-                <Select
-                  showSearch
-                  allowClear
-                  placeholder="选择客户"
-                  optionFilterProp="label"
-                  options={customers.map((c) => ({
-                    value: c.id,
-                    label: `${c.customerName}${c.city ? `（${c.city}）` : ''}`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="projectType" label="项目类型">
-                <Select options={PROJECT_TYPES.map((t) => ({ value: t, label: t }))} />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Row gutter={12}>
-            <Col span={12}>
               <Form.Item
                 name="startDate"
                 label="计划开始日期"
@@ -949,27 +1007,23 @@ export default function ProjectList() {
               size="small"
               bordered
               items={[
-                { key: 'code', label: '项目编号', children: detail.projectCode },
-                { key: 'customer', label: '客户', children: detail.customer?.customerName || '—' },
-                { key: 'type', label: '项目类型', children: detail.projectType || '—' },
+                { key: 'code', label: '项目专案', children: detail.projectCode },
+                { key: 'no', label: '项目号', children: detail.projectNo || '—' },
+                { key: 'name', label: '项目名称', children: detail.projectName },
+                { key: 'quantity', label: '数量', children: detail.quantity || 1 },
+                { key: 'location', label: '出货地点', children: detail.shippingLocation || '—' },
+                { key: 'country', label: '出货国家', children: detail.shippingCountry || '—' },
+                { key: 'pa', label: 'PA', children: detail.paName || '—' },
+                { key: 'manager', label: 'PM', children: detail.managerName || '—' },
                 {
                   key: 'status',
                   label: '项目状态',
                   children: STATUS_META[detail.projectStatus]?.text || detail.projectStatus,
                 },
-                { key: 'manager', label: '项目经理', children: detail.manager?.realName || '—' },
-                { key: 'engineer', label: '项目工程师', children: detail.engineer?.realName || '—' },
+                { key: 'risk', label: '风险等级', children: detail.riskLevel || '—' },
                 { key: 'start', label: '开始日期', children: detail.startDate || '—' },
                 { key: 'plan', label: '计划交付', children: detail.plannedDeliveryDate || '—' },
-                { key: 'actual', label: '实际交付', children: detail.actualDeliveryDate || '—' },
-                {
-                  key: 'amount',
-                  label: '合同金额',
-                  children: detail.contractAmount
-                    ? `${Number(detail.contractAmount).toLocaleString('zh-CN')} 元`
-                    : '—',
-                },
-                { key: 'stage', label: '当前阶段', children: detail.currentStage || '—' },
+                { key: 'eta', label: 'ETA', children: detail.eta || '—' },
                 { key: 'progress', label: '整体进度', children: `${detail.progress ?? 0}%` },
               ]}
             />

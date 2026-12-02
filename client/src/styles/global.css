@@ -7744,3 +7744,12 @@ body {
   .pd-progress-kpis { grid-template-columns: 1fr; }
   .pd-gantt-toolbar { flex-direction: column; align-items: flex-start; }
 }
+
+/* ============================================================
+   全局表格垂直居中
+   ============================================================ */
+.ant-table .ant-table-thead > tr > th,
+.ant-table .ant-table-tbody > tr > td,
+.ant-table-cell {
+  vertical-align: middle !important;
+}

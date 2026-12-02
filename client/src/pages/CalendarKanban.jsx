@@ -764,14 +764,14 @@ export default function CalendarKanban() {
 
         .custom-day-cell {
           height: 90px;
-          padding: 12px 8px;
+          padding: 8px;
           margin: 2px;
           border-radius: 10px;
           display: flex;
           flex-direction: column;
           align-items: center;
-          justify-content: flex-start;
-          gap: 8px;
+          justify-content: center;
+          gap: 6px;
           transition: all 0.2s;
           border: 1px solid transparent;
         }
@@ -928,7 +928,7 @@ export default function CalendarKanban() {
           border: 1px solid #e4e7ec;
           border-radius: 12px;
           gap: 12px;
-          transition: all 0.2s;
+          transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
         .task-card:hover {
@@ -940,13 +940,14 @@ export default function CalendarKanban() {
         .task-card.completed {
           background: #f9fafb;
           border-color: #f2f4f7;
-          opacity: 0.6;
-          filter: grayscale(0.5);
+          opacity: 0.5;
+          filter: grayscale(0.8) blur(0.2px);
+          transform: scale(0.98);
         }
 
         .task-card.completed .task-name {
           text-decoration: line-through;
-          text-decoration-thickness: 2px;
+          text-decoration-thickness: 1.5px;
           color: #98a2b3;
         }
 

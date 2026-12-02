@@ -72,6 +72,7 @@ Customer.hasMany(Project, { foreignKey: 'customer_id', as: 'projects' })
 Project.belongsTo(Customer, { foreignKey: 'customer_id', as: 'customer' })
 Project.belongsTo(SysUser, { foreignKey: 'project_manager_id', as: 'manager' })
 Project.belongsTo(SysUser, { foreignKey: 'project_engineer_id', as: 'engineer' })
+Project.belongsTo(SysUser, { foreignKey: 'pa_id', as: 'pa' })
 
 Project.hasMany(ProjectMember, { foreignKey: 'project_id', as: 'members' })
 ProjectMember.belongsTo(Project, { foreignKey: 'project_id', as: 'project' })

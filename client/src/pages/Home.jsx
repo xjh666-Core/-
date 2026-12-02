@@ -18,15 +18,45 @@ import {
 const { Title, Text } = Typography
 
 const PROJECT_STATUS = {
-  DRAFT: { text: '未开始', color: 'default' },
-  NOT_STARTED: { text: '未开始', color: 'default' },
-  IN_PROGRESS: { text: '进行中', color: 'processing' },
-  DELAYED: { text: '延期', color: 'error' },
-  COMPLETED: { text: '已完成', color: 'success' },
+  '方案中': { text: '方案中', color: 'processing' },
+  '方案': { text: '方案中', color: 'processing' },
+  '待工程出图纸下 BOM': { text: '待出图', color: 'warning' },
+  '待工程出图纸下BOM': { text: '待出图', color: 'warning' },
+  '待料中': { text: '待料中', color: 'warning' },
+  '装配中': { text: '装配中', color: 'processing' },
+  '调试中': { text: '调试中', color: 'processing' },
+  '待出货': { text: '待出货', color: 'orange' },
+  '待客户通知出货': { text: '待出货', color: 'orange' },
+  '待PO出货': { text: '待出货', color: 'orange' },
+  '已出货待入区': { text: '待入区', color: 'cyan' },
+  '已出货，待入区': { text: '待入区', color: 'cyan' },
+  '已出货': { text: '已出货', color: 'success' },
+  '已完成': { text: '已出货', color: 'success' },
+  '结束': { text: '已出货', color: 'success' },
+  // 英文 Key 兼容
+  CONCEPT: { text: '方案中', color: 'processing' },
+  PENDING_DRAWING: { text: '待出图', color: 'warning' },
+  PENDING_MATERIAL: { text: '待料中', color: 'warning' },
+  ASSEMBLING: { text: '装配中', color: 'processing' },
+  DEBUGGING: { text: '调试中', color: 'processing' },
+  PENDING_SHIPMENT: { text: '待出货', color: 'orange' },
+  SHIPPED_PENDING_ENTRY: { text: '待入区', color: 'cyan' },
+  SHIPPED: { text: '已出货', color: 'success' },
+  COMPLETED: { text: '已出货', color: 'success' },
   CLOSED: { text: '已关闭', color: 'default' },
 }
 
-const RISK_COLOR = { HIGH: 'error', MEDIUM: 'warning', LOW: 'processing' }
+const RISK_LEVEL_COLOR = {
+  HIGH: 'error',
+  MEDIUM: 'warning',
+  LOW: 'success',
+}
+
+const PROGRESS_STATUS_COLOR = {
+  NORMAL: 'success',
+  DELAYED: 'error',
+  URGENT: 'warning',
+}
 
 const money = (value) => `¥${Number(value || 0).toLocaleString('zh-CN')}`
 const wan = (value) => `¥${(Number(value || 0) / 10000).toFixed(1)} 万`
@@ -138,73 +168,131 @@ export default function Home() {
 
   const projectColumns = [
     {
-      title: '项目',
+      title: '项目专案',
+      dataIndex: 'projectCode',
+      fixed: 'left',
+      width: 130,
+      align: 'center',
+      render: (text) => <Text strong>{text}</Text>
+    },
+    {
+      title: '项目名称',
       dataIndex: 'projectName',
-      ellipsis: true,
-      render: (value, row) => (
-        <Space direction="vertical" size={0} style={{ width: '100%' }}>
-          <Text strong className="home-project-name" ellipsis={{ tooltip: value }}>
-            {value}
-          </Text>
-          <Text type="secondary" className="home-cell-sub">
-            {row.projectCode}
-          </Text>
-        </Space>
-      ),
-    },
-    {
-      title: '客户',
-      dataIndex: 'customerName',
-      width: '20%',
+      width: 250,
       ellipsis: true,
     },
     {
-      title: '当前阶段',
-      dataIndex: 'currentStage',
+      title: '项目号',
+      dataIndex: 'projectNo',
       width: 120,
       align: 'center',
-      render: (value) => <Tag className="home-stage-tag">{value}</Tag>,
     },
     {
-      title: '计划交付',
-      dataIndex: 'plannedDeliveryDate',
+      title: '数量',
+      dataIndex: 'quantity',
+      width: 80,
+      align: 'center',
+    },
+    {
+      title: '出货地点',
+      dataIndex: 'shippingLocation',
+      width: 150,
+      ellipsis: true,
+    },
+    {
+      title: '出货国家',
+      dataIndex: 'shippingCountry',
+      width: 100,
+      align: 'center',
+    },
+    {
+      title: 'PA',
+      dataIndex: 'paName',
+      width: 100,
+      align: 'center',
+    },
+    {
+      title: 'PM',
+      dataIndex: 'managerName',
+      width: 100,
+      align: 'center',
+    },
+    {
+      title: '项目状态',
+      dataIndex: 'projectStatus',
+      width: 150,
+      align: 'center',
+      render: (value) => {
+        const meta = PROJECT_STATUS[value]
+        if (meta) {
+          return <Tag color={meta.color}>{meta.text}</Tag>
+        }
+        // 如果不在映射表中，直接显示原始文字（用于兼容 Excel 中的多样化状态）
+        return <Tag color="blue">{value}</Tag>
+      },
+    },
+    {
+      title: '风险等级',
+      dataIndex: 'riskLevel',
+      width: 100,
+      align: 'center',
+      render: (value) => {
+        const color = RISK_LEVEL_COLOR[value]
+        if (color) {
+          return <Tag color={color}>{value === 'HIGH' ? '高' : value === 'MEDIUM' ? '中' : '低'}</Tag>
+        }
+        // 处理 Excel 中的“低风险”、“中风险”等文字
+        let tagColor = 'success'
+        if (value?.includes('高')) tagColor = 'error'
+        if (value?.includes('中')) tagColor = 'warning'
+        return <Tag color={tagColor}>{value}</Tag>
+      },
+    },
+    {
+      title: 'ETA',
+      dataIndex: 'eta',
       width: 120,
-      render: (value, row) => (
-        <Space direction="vertical" size={0}>
-          <Text>{value || '—'}</Text>
-          {row.deliveryDaysLeft != null ? (
-            <Text type={row.deliveryDaysLeft < 0 ? 'danger' : 'secondary'} className="home-cell-sub">
-              {row.deliveryDaysLeft < 0
-                ? `逾期 ${Math.abs(row.deliveryDaysLeft)} 天`
-                : row.deliveryDaysLeft === 0
-                  ? '今天交付'
-                  : `剩 ${row.deliveryDaysLeft} 天`}
-            </Text>
-          ) : null}
-        </Space>
-      ),
+      align: 'center',
     },
     {
       title: '项目进度',
       dataIndex: 'progress',
       width: 160,
-      render: (value, row) => (
-        <Progress
-          percent={Number(value) || 0}
-          size="small"
-          strokeColor={row.statusGroup === 'DELAYED' ? '#f04438' : '#2f6bff'}
-        />
+      align: 'center',
+      render: (progress, record) => (
+
+        <div className="home-progress-cell" style={{ minWidth: 120 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>
+            <Text type="secondary" ellipsis title={record.currentStage} style={{ maxWidth: 90 }}>
+              {record.currentStage}
+            </Text>
+            <Text strong>{progress}%</Text>
+          </div>
+          <Progress
+            percent={progress}
+            size="small"
+            showInfo={false}
+            strokeColor={progress >= 100 ? '#16b364' : '#2f6bff'}
+            trailColor="#f2f4f7"
+            style={{ margin: 0 }}
+          />
+        </div>
       ),
     },
     {
-      title: '状态',
-      dataIndex: 'projectStatus',
-      width: 100,
+      title: '操作',
+      key: 'action',
+      fixed: 'right',
+      width: 80,
       align: 'center',
-      render: (value) => {
-        const meta = PROJECT_STATUS[value] || { text: value, color: 'default' }
-        return <Tag color={meta.color} style={{ margin: 0 }}>{meta.text}</Tag>
-      },
+      render: (_, row) => (
+        <Button type="link" size="small" onClick={(e) => {
+          e.stopPropagation()
+          navigate(`/project/${row.id}`)
+        }}>
+          查看
+        </Button>
+      ),
     },
   ]
 
@@ -238,7 +326,7 @@ export default function Home() {
             value={summary.projectTotal}
             foot={
               <>
-                在执行 <b>{summary.activeProjects ?? '—'}</b> · 已交付 <b>{summary.completedProjects ?? '—'}</b>
+                进行中 <b>{summary.activeProjects ?? '—'}</b> · 已出货 <b>{summary.completedProjects ?? '—'}</b>
                 <span className="home-kpi-rate">交付率 {summary.deliveryRate ?? '—'}%</span>
               </>
             }
@@ -294,7 +382,7 @@ export default function Home() {
           <Card
             variant="borderless"
             className="home-panel"
-            title="重点项目"
+            title="随机项目"
             extra={
               <Button type="link" size="small" onClick={() => navigate('/project')}>
                 项目列表 <ArrowRightOutlined />
@@ -309,6 +397,7 @@ export default function Home() {
               columns={projectColumns}
               dataSource={projects}
               pagination={false}
+              scroll={{ x: 1500 }}
               onRow={(row) => ({ onClick: () => navigate(`/project/${row.id}`), style: { cursor: 'pointer' } })}
               locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无在执行项目" /> }}
             />
@@ -334,7 +423,7 @@ export default function Home() {
                     onClick={() => risk.projectId && navigate(`/project/${risk.projectId}`)}
                   >
                     <div className="home-risk-head">
-                      <Tag color={RISK_COLOR[risk.level] || 'default'}>{risk.levelLabel}</Tag>
+                      <Tag color={RISK_LEVEL_COLOR[risk.level] || 'default'}>{risk.levelLabel}</Tag>
                       <span className="home-risk-project">{risk.projectCode}</span>
                       <span className="home-risk-note">{risk.note}</span>
                     </div>

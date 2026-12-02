@@ -295,3 +295,20 @@ export function downloadProjectAttachment(projectId, filename) {
     timeout: 60000,
   })
 }
+
+// ---------- 项目导入与模板下载 ----------
+export function importProjects(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return request.post('/projects/import', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 300000,
+  })
+}
+
+export function downloadTemplate() {
+  return request.get('/projects/template', {
+    responseType: 'blob',
+    timeout: 60000,
+  })
+}

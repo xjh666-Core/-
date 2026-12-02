@@ -15,25 +15,60 @@ const { ok } = require('../utils/response')
 const router = express.Router()
 
 const STAGE_TPL = [
-  { code: 'NEED', weight: 0.05 },
-  { code: 'CONCEPT', weight: 0.1 },
-  { code: 'COST', weight: 0.05 },
-  { code: 'INITIATION', weight: 0.1 },
-  { code: 'KICKOFF', weight: 0.1 },
-  { code: 'PURCHASE', weight: 0.2 },
-  { code: 'BUILD', weight: 0.16 },
-  { code: 'SHIP', weight: 0.08 },
-  { code: 'ARRIVAL', weight: 0.07 },
-  { code: 'ACCEPTANCE', weight: 0.04 },
-  { code: 'INVOICE', weight: 0.03 },
-  { code: 'CLOSURE', weight: 0.02 },
+  { code: 'CONCEPT', weight: 0.14 },
+  { code: 'PENDING_DRAWING', weight: 0.15 },
+  { code: 'PENDING_MATERIAL', weight: 0.15 },
+  { code: 'ASSEMBLING', weight: 0.15 },
+  { code: 'DEBUGGING', weight: 0.14 },
+  { code: 'PENDING_SHIPMENT', weight: 0.14 },
+  { code: 'SHIPPED_PENDING_ENTRY', weight: 0.13 },
+  { code: 'SHIPPED', weight: 0.0 },
 ]
 const STAGE_WEIGHT = Object.fromEntries(STAGE_TPL.map((s) => [s.code, s.weight]))
 const STATUS_GROUPS = {
-  IN_PROGRESS: ['DRAFT', 'IN_PROGRESS', 'NOT_STARTED'],
-  COMPLETED: ['COMPLETED'],
+  IN_PROGRESS: [
+    'DRAFT', 'IN_PROGRESS', 'NOT_STARTED', 'CONCEPT', 'PENDING_DRAWING', 'PENDING_MATERIAL',
+    'ASSEMBLING', 'DEBUGGING', 'PENDING_SHIPMENT', 'SHIPPED_PENDING_ENTRY',
+    '方案中', '方案', '待工程出图纸下 BOM', '待工程出图纸下BOM', '待料中', '装配中', '调试中',
+    '待出货', '待客户通知出货', '待PO出货', '已出货待入区', '已出货，待入区'
+  ],
+  COMPLETED: ['COMPLETED', 'SHIPPED', '已完成', '已出货', '结束'],
   DELAYED: ['DELAYED'],
   CLOSED: ['CLOSED'],
+}
+
+/** 项目状态与进度映射 (0% - 100%) */
+const STATUS_PROGRESS_MAP = {
+  '方案中': { label: '方案中', progress: 0 },
+  '方案': { label: '方案中', progress: 0 },
+  '待工程出图纸下 BOM': { label: '待出图', progress: 15 },
+  '待工程出图纸下BOM': { label: '待出图', progress: 15 },
+  '待料中': { label: '待料中', progress: 30 },
+  '装配中': { label: '装配中', progress: 45 },
+  '调试中': { label: '调试中', progress: 60 },
+  '待出货': { label: '待出货', progress: 75 },
+  '待客户通知出货': { label: '待出货', progress: 75 },
+  '待PO出货': { label: '待出货', progress: 75 },
+  '已出货待入区': { label: '待入区', progress: 90 },
+  '已出货，待入区': { label: '待入区', progress: 90 },
+  '已出货': { label: '已出货', progress: 100 },
+  '已完成': { label: '已出货', progress: 100 },
+  '结束': { label: '已出货', progress: 100 },
+  // 英文 Key 兼容
+  CONCEPT: { label: '方案中', progress: 0 },
+  PENDING_DRAWING: { label: '待出图', progress: 15 },
+  PENDING_MATERIAL: { label: '待料中', progress: 30 },
+  ASSEMBLING: { label: '装配中', progress: 45 },
+  DEBUGGING: { label: '调试中', progress: 60 },
+  PENDING_SHIPMENT: { label: '待出货', progress: 75 },
+  SHIPPED_PENDING_ENTRY: { label: '待入区', progress: 90 },
+  SHIPPED: { label: '已出货', progress: 100 },
+  COMPLETED: { label: '已出货', progress: 100 },
+}
+
+function getStatusProgress(status) {
+  const meta = STATUS_PROGRESS_MAP[status] || { label: status, progress: 0 }
+  return meta
 }
 const APPROVER_ROLES = ['ADMIN', 'PROJECT_MANAGER']
 
@@ -97,6 +132,8 @@ router.get('/overview', async (req, res, next) => {
         include: [
           { model: Customer, as: 'customer', attributes: ['id', 'customer_name'] },
           { model: SysUser, as: 'manager', attributes: ['id', 'real_name'] },
+          { model: SysUser, as: 'engineer', attributes: ['id', 'real_name'] },
+          { model: SysUser, as: 'pa', attributes: ['id', 'real_name'] },
           {
             model: ProjectStage,
             as: 'stages',
@@ -142,31 +179,53 @@ router.get('/overview', async (req, res, next) => {
         : [],
     ])
 
-    const projectStats = { total: projects.length, inProgress: 0, delayed: 0, completed: 0, closed: 0 }
+    let delivered = 0
+    let inProgress = 0
     let contractAmount = 0
     let activeContractAmount = 0
+
     const projectRows = projects.map((row) => {
       const p = row.toJSON()
       const group = statusGroup(p.project_status)
-      if (group === 'IN_PROGRESS') projectStats.inProgress += 1
-      if (group === 'DELAYED') projectStats.delayed += 1
-      if (group === 'COMPLETED') projectStats.completed += 1
-      if (group === 'CLOSED') projectStats.closed += 1
+      const statusMeta = getStatusProgress(p.project_status)
+      const statusLabel = statusMeta.label
+
+      // 统计口径同步：
+      // 1. Label 为 "已出货" 的计入已交付
+      // 2. Label 不为 "已出货" 且 Group 不为 "CLOSED" 的计入进行中
+      if (statusLabel === '已出货') {
+        delivered += 1
+      } else if (group !== 'CLOSED') {
+        inProgress += 1
+      }
+
       contractAmount += Number(p.contract_amount || 0)
-      if (p.project_status !== 'COMPLETED' && p.project_status !== 'CLOSED') {
+      if (statusLabel !== '已出货' && group !== 'CLOSED') {
         activeContractAmount += Number(p.contract_amount || 0)
       }
+
       return {
         id: p.id,
         projectCode: p.project_code,
         projectName: p.project_name,
+        projectNo: p.project_no || p.contract_no || '—',
         customerName: p.customer?.customer_name || '—',
         projectStatus: p.project_status,
         statusGroup: group,
         plannedDeliveryDate: dateText(p.planned_delivery_date),
-        progress: progressOf(p.stages || []),
-        currentStage: currentStageOf(p.stages || []),
-        managerName: p.manager?.real_name || '—',
+        progress: statusMeta.progress,
+        currentStage: statusLabel,
+        managerName: p.pm_name || p.manager?.real_name || '—',
+        engineerName: p.engineer?.real_name || '—',
+        paName: p.pa_name || p.pa?.real_name || '—',
+        quantity: p.quantity,
+        shippingLocation: p.shipping_location || '—',
+        shippingCountry: p.shipping_country || '—',
+        riskLevel: p.risk_level || 'LOW',
+        progressStatus: p.progress_status || 'NORMAL',
+        eta: p.eta, // 直接使用字符串，不再 dateText 截断，因为可能是“待定”
+        currentStageDelay: p.current_stage_delay || 0,
+        shippingRisk: p.shipping_risk || '—',
         deliveryDaysLeft: p.planned_delivery_date ? dayDiff(p.planned_delivery_date) : null,
       }
     })
@@ -319,15 +378,14 @@ router.get('/overview', async (req, res, next) => {
     pendingApprovals.sort((a, b) => new Date(a.submittedAt || 0) - new Date(b.submittedAt || 0))
     const pendingAmount = pendingApprovals.reduce((sum, item) => sum + item.amount, 0)
 
-    const completedProjects = projectStats.completed + projectStats.closed
-    const activeProjects = projectStats.total - completedProjects
+    const summaryTotal = delivered + inProgress
     const summary = {
-      projectTotal: projectStats.total,
-      activeProjects,
-      inProgressProjects: projectStats.inProgress,
-      delayedProjects: projectStats.delayed,
-      completedProjects,
-      deliveryRate: projectStats.total ? Math.round((completedProjects / projectStats.total) * 1000) / 10 : 0,
+      projectTotal: summaryTotal,
+      activeProjects: inProgress,
+      inProgressProjects: inProgress,
+      delayedProjects: projectRows.filter(p => p.statusGroup === 'DELAYED').length,
+      completedProjects: delivered,
+      deliveryRate: summaryTotal ? Math.round((delivered / summaryTotal) * 1000) / 10 : 0,
       taskTotal: taskStats.total,
       pendingTasks: taskStats.total - taskStats.completed,
       inProgressTasks: taskStats.inProgress,
@@ -345,7 +403,7 @@ router.get('/overview', async (req, res, next) => {
 
     const mainProjects = projectRows
       .filter((p) => p.statusGroup !== 'COMPLETED' && p.statusGroup !== 'CLOSED')
-      .sort((a, b) => String(a.plannedDeliveryDate || '9999').localeCompare(String(b.plannedDeliveryDate || '9999')))
+      .sort(() => Math.random() - 0.5)
       .slice(0, 6)
 
     ok(res, {

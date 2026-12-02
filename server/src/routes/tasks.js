@@ -312,7 +312,6 @@ router.post('/', async (req, res, next) => {
       taskDescription,
       responsibleUserId,
       priority = 'MEDIUM',
-      plannedStartAt,
       plannedEndAt,
       estimatedHours,
     } = req.body
@@ -330,8 +329,7 @@ router.post('/', async (req, res, next) => {
       if (!stage) return fail(res, '所选阶段不属于该项目', 400, 400)
     }
 
-    const startAt = parseDateTime(plannedStartAt, '09:00:00')
-    const endAt = parseDateTime(plannedEndAt, '18:00:00')
+    const endAt = plannedEndAt ? parseDateTime(plannedEndAt, '18:00:00') : null
 
     const siblings = await ProjectTask.findAll({
       where: { project_id: projectId, is_deleted: 0 },
@@ -355,7 +353,7 @@ router.post('/', async (req, res, next) => {
       priority,
       task_status: 'NOT_STARTED',
       progress: 0,
-      planned_start_at: startAt,
+      planned_start_at: null,
       planned_end_at: endAt,
       estimated_hours: estimatedHours != null ? estimatedHours : null,
       sort_order: maxSort + 1,
@@ -384,7 +382,6 @@ router.put('/:id', async (req, res, next) => {
       stageId,
       responsibleUserId,
       priority,
-      plannedStartAt,
       plannedEndAt,
       estimatedHours,
       taskStatus,
@@ -404,14 +401,12 @@ router.put('/:id', async (req, res, next) => {
       }
     }
 
-    const startAt = plannedStartAt !== undefined ? parseDateTime(plannedStartAt, '09:00:00') : task.planned_start_at
-    const endAt = plannedEndAt !== undefined ? parseDateTime(plannedEndAt, '18:00:00') : task.planned_end_at
+    const endAt = plannedEndAt !== undefined ? (plannedEndAt ? parseDateTime(plannedEndAt, '18:00:00') : null) : task.planned_end_at
 
     if (taskName !== undefined) task.task_name = String(taskName).trim()
     if (taskDescription !== undefined) task.task_description = taskDescription || null
     if (responsibleUserId !== undefined) task.responsible_user_id = responsibleUserId || null
     if (priority !== undefined) task.priority = priority
-    if (plannedStartAt !== undefined) task.planned_start_at = startAt
     if (plannedEndAt !== undefined) task.planned_end_at = endAt
     if (estimatedHours !== undefined) task.estimated_hours = estimatedHours
     if (taskStatus !== undefined) {

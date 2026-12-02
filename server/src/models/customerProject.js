@@ -43,13 +43,26 @@ module.exports = (sequelize) => {
     'project',
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, primaryKey: true, autoIncrement: true },
-      project_code: { type: DataTypes.STRING(50), allowNull: false, unique: true },
+      project_code: { type: DataTypes.STRING(50), allowNull: false },
       project_name: { type: DataTypes.STRING(200), allowNull: false },
-      customer_id: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false },
+      project_no: { type: DataTypes.STRING(100) }, // 表格中的项目号
+      customer_id: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true },
       project_manager_id: DataTypes.BIGINT.UNSIGNED,
+      pm_name: DataTypes.STRING(100), // 直接存储名字，以防关联不到
       project_engineer_id: DataTypes.BIGINT.UNSIGNED,
+      pa_id: DataTypes.BIGINT.UNSIGNED,
+      pa_name: DataTypes.STRING(100), // 直接存储名字
       project_type: DataTypes.STRING(50),
-      project_status: { type: DataTypes.STRING(30), allowNull: false, defaultValue: 'DRAFT' },
+      project_status: { type: DataTypes.STRING(100), allowNull: false, defaultValue: 'CONCEPT' },
+      quantity: { type: DataTypes.INTEGER, defaultValue: 1 },
+      shipping_location: DataTypes.STRING(200),
+      shipping_country: DataTypes.STRING(100),
+      risk_level: { type: DataTypes.STRING(50), defaultValue: 'LOW' },
+      progress_status: { type: DataTypes.TEXT }, // 对应进度状态（更新这一栏的状态）
+      eta: DataTypes.STRING(50), // 可能是日期也可能是“待定”
+      highlight_issues: DataTypes.TEXT, // 对应 Highlight Issues
+      current_stage_delay: { type: DataTypes.INTEGER, defaultValue: 0 },
+      shipping_risk: DataTypes.STRING(200),
       start_date: DataTypes.DATEONLY,
       planned_delivery_date: DataTypes.DATEONLY,
       actual_delivery_date: DataTypes.DATEONLY,

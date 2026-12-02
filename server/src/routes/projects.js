@@ -2,6 +2,7 @@ const express = require('express')
 const fs = require('fs')
 const path = require('path')
 const multer = require('multer')
+const XLSX = require('xlsx')
 const { Op } = require('sequelize')
 const {
   sequelize,
@@ -49,25 +50,67 @@ const router = express.Router()
 
 /** 项目状态分组：列表页 Tab 与后端筛选共用一套口径 */
 const STATUS_GROUPS = {
-  IN_PROGRESS: ['DRAFT', 'IN_PROGRESS', 'NOT_STARTED'],
-  COMPLETED: ['COMPLETED'],
+  IN_PROGRESS: [
+    'DRAFT', 'IN_PROGRESS', 'NOT_STARTED', 'CONCEPT', 'PENDING_DRAWING', 'PENDING_MATERIAL',
+    'ASSEMBLING', 'DEBUGGING', 'PENDING_SHIPMENT', 'SHIPPED_PENDING_ENTRY',
+    '方案中', '方案', '待工程出图纸下 BOM', '待工程出图纸下BOM', '待料中', '装配中', '调试中',
+    '待出货', '待客户通知出货', '待PO出货', '已出货待入区', '已出货，待入区'
+  ],
+  COMPLETED: ['COMPLETED', 'SHIPPED', '已完成', '已出货', '结束'],
   DELAYED: ['DELAYED'],
   CLOSED: ['CLOSED'],
 }
 
+/** 项目状态与进度映射 (0% - 100%) */
+const STATUS_PROGRESS_MAP = {
+  '方案中': { label: '方案中', progress: 0 },
+  '方案': { label: '方案中', progress: 0 },
+  '待工程出图纸下 BOM': { label: '待出图', progress: 15 },
+  '待工程出图纸下BOM': { label: '待出图', progress: 15 },
+  '待料中': { label: '待料中', progress: 30 },
+  '装配中': { label: '装配中', progress: 45 },
+  '调试中': { label: '调试中', progress: 60 },
+  '待出货': { label: '待出货', progress: 75 },
+  '待客户通知出货': { label: '待出货', progress: 75 },
+  '待PO出货': { label: '待出货', progress: 75 },
+  '已出货待入区': { label: '待入区', progress: 90 },
+  '已出货，待入区': { label: '待入区', progress: 90 },
+  '已出货': { label: '已出货', progress: 100 },
+  '已完成': { label: '已出货', progress: 100 },
+  '结束': { label: '已出货', progress: 100 },
+  // 英文 Key 兼容
+  CONCEPT: { label: '方案中', progress: 0 },
+  PENDING_DRAWING: { label: '待出图', progress: 15 },
+  PENDING_MATERIAL: { label: '待料中', progress: 30 },
+  ASSEMBLING: { label: '装配中', progress: 45 },
+  DEBUGGING: { label: '调试中', progress: 60 },
+  PENDING_SHIPMENT: { label: '待出货', progress: 75 },
+  SHIPPED_PENDING_ENTRY: { label: '待入区', progress: 90 },
+  SHIPPED: { label: '已出货', progress: 100 },
+  COMPLETED: { label: '已出货', progress: 100 },
+}
+
+/** 反向映射：Label -> 所有的 Code/Status 字符串 */
+const LABEL_TO_STATUSES = {}
+Object.entries(STATUS_PROGRESS_MAP).forEach(([status, meta]) => {
+  if (!LABEL_TO_STATUSES[meta.label]) LABEL_TO_STATUSES[meta.label] = []
+  LABEL_TO_STATUSES[meta.label].push(status)
+})
+
+function getStatusProgress(status) {
+  const meta = STATUS_PROGRESS_MAP[status] || { label: status, progress: 0 }
+  return meta
+}
+
 const STAGE_TPL = [
-  { code: 'NEED', name: '需求与可行性', weight: 0.05 },
-  { code: 'CONCEPT', name: '方案与原理图设计', weight: 0.1 },
-  { code: 'COST', name: '成本与报价', weight: 0.05 },
-  { code: 'INITIATION', name: '立项与设计细化', weight: 0.1 },
-  { code: 'KICKOFF', name: '启动与文件下发', weight: 0.1 },
-  { code: 'PURCHASE', name: '采购与齐料', weight: 0.2 },
-  { code: 'BUILD', name: '装配与调试', weight: 0.16 },
-  { code: 'SHIP', name: '发货与报关', weight: 0.08 },
-  { code: 'ARRIVAL', name: '到货与现场调试', weight: 0.07 },
-  { code: 'ACCEPTANCE', name: '客户验收', weight: 0.04 },
-  { code: 'INVOICE', name: '开票与回款', weight: 0.03 },
-  { code: 'CLOSURE', name: '项目结项', weight: 0.02 },
+  { code: 'CONCEPT', name: '方案中', weight: 0.14 },
+  { code: 'PENDING_DRAWING', name: '待工程出图纸下 BOM', weight: 0.15 },
+  { code: 'PENDING_MATERIAL', name: '待料中', weight: 0.15 },
+  { code: 'ASSEMBLING', name: '装配中', weight: 0.15 },
+  { code: 'DEBUGGING', name: '调试中', weight: 0.14 },
+  { code: 'PENDING_SHIPMENT', name: '待出货', weight: 0.14 },
+  { code: 'SHIPPED_PENDING_ENTRY', name: '已出货待入区', weight: 0.13 },
+  { code: 'SHIPPED', name: '已出货', weight: 0.0 }, // 100% reached
 ]
 
 const listInclude = [
@@ -80,10 +123,13 @@ const listInclude = [
   },
 ]
 
-/** DRAFT / IN_PROGRESS / NOT_STARTED 归入"进行中" */
+/** DRAFT / IN_PROGRESS / NOT_STARTED 等归入"进行中" */
 function statusGroup(status) {
   if (STATUS_GROUPS.IN_PROGRESS.includes(status)) return 'IN_PROGRESS'
-  return STATUS_GROUPS[status] ? status : 'IN_PROGRESS'
+  if (STATUS_GROUPS.COMPLETED.includes(status)) return 'COMPLETED'
+  if (STATUS_GROUPS.DELAYED.includes(status)) return 'DELAYED'
+  if (STATUS_GROUPS.CLOSED.includes(status)) return 'CLOSED'
+  return 'IN_PROGRESS'
 }
 
 const STAGE_WEIGHT = Object.fromEntries(STAGE_TPL.map((s) => [s.code, s.weight]))
@@ -109,21 +155,29 @@ function currentStageOf(stages = []) {
 
 function mapListItem(row) {
   const obj = row.toJSON()
-  const stages = obj.stages || []
+  const statusMeta = getStatusProgress(obj.project_status)
   return {
     id: obj.id,
     projectCode: obj.project_code,
     projectName: obj.project_name,
-    customerName: obj.customer ? obj.customer.customer_name : null,
-    projectType: obj.project_type,
+    projectNo: obj.project_no,
+    quantity: obj.quantity,
+    shippingLocation: obj.shipping_location,
+    shippingCountry: obj.shipping_country,
+    paName: obj.pa_name,
+    managerName: obj.pm_name || (obj.manager ? obj.manager.real_name : null),
     projectStatus: obj.project_status,
+    riskLevel: obj.risk_level,
+    progressStatus: obj.progress_status,
+    eta: obj.eta,
+    currentStageDelay: obj.current_stage_delay,
+    shippingRisk: obj.shipping_risk,
     statusGroup: statusGroup(obj.project_status),
     plannedDeliveryDate: obj.planned_delivery_date,
     actualDeliveryDate: obj.actual_delivery_date,
-    progress: progressOf(stages),
-    currentStage: currentStageOf(stages),
-    managerName: obj.manager ? obj.manager.real_name : null,
-    stageCount: stages.length,
+    progress: statusMeta.progress,
+    currentStage: statusMeta.label,
+    stageCount: (obj.stages || []).length,
   }
 }
 
@@ -164,7 +218,13 @@ router.get('/stats', async (req, res, next) => {
     })
 
     const tabCounts = { ALL: projects.length, IN_PROGRESS: 0, COMPLETED: 0, DELAYED: 0, CLOSED: 0 }
-    const typeMap = {}
+    // 初始化所有预定义状态和 Label 的计数为 0
+    Object.entries(STATUS_PROGRESS_MAP).forEach(([k, meta]) => {
+      tabCounts[k] = 0
+      if (meta.label) tabCounts[meta.label] = 0
+    })
+
+    const statusDistributionMap = {}
     const today = formatDate(new Date())
     const months = []
     for (let i = 5; i >= 0; i -= 1) {
@@ -182,27 +242,45 @@ router.get('/stats', async (req, res, next) => {
     const monthIndex = Object.fromEntries(months.map((m, i) => [m.key, i]))
 
     let delivered = 0
+    let inProgress = 0
     projects.forEach((p) => {
       const group = statusGroup(p.project_status)
-      tabCounts[group] += 1
-      if (group === 'COMPLETED' || group === 'CLOSED') delivered += 1
+      const statusMeta = getStatusProgress(p.project_status)
+      const statusLabel = statusMeta.label
+      
+      // 增加具体状态的计数（按 Label 聚合）
+      tabCounts[statusLabel] = (tabCounts[statusLabel] || 0) + 1
 
-      const type = p.project_type || '未分类'
-      typeMap[type] = (typeMap[type] || 0) + 1
+      // 统计指标卡逻辑：
+      // 1. 已出货标签的项目计入 "已完成" (delivered)
+      // 2. 非已出货且非已关闭的项目计入 "进行中" (inProgress)
+      if (statusLabel === '已出货') {
+        delivered += 1
+      } else if (group !== 'CLOSED') {
+        inProgress += 1
+      }
+
+      // 更新状态分布
+      statusDistributionMap[statusLabel] = (statusDistributionMap[statusLabel] || 0) + 1
 
       const startKey = String(p.start_date || '').slice(0, 7)
       const idx = monthIndex[startKey]
       if (idx !== undefined) {
-        if (group === 'COMPLETED' || group === 'CLOSED') months[idx].completed += 1
+        if (statusLabel === '已出货') months[idx].completed += 1
         else if (group === 'DELAYED') months[idx].delayed += 1
         else months[idx].inProgress += 1
       }
     })
 
-    const total = projects.length || 1
-    const typeDistribution = Object.entries(typeMap)
-      .map(([type, count]) => ({
-        type,
+    // 重新定义统计卡片数值：总数 = 进行中 + 已完成
+    tabCounts.IN_PROGRESS = inProgress
+    tabCounts.COMPLETED = delivered
+    tabCounts.ALL = inProgress + delivered
+
+    const total = tabCounts.ALL || 1
+    const statusDistribution = Object.entries(statusDistributionMap)
+      .map(([label, count]) => ({
+        label,
         count,
         percent: Math.round((count / total) * 1000) / 10,
       }))
@@ -253,7 +331,7 @@ router.get('/stats', async (req, res, next) => {
       total: projects.length,
       deliveryRate: Math.round((delivered / total) * 1000) / 10,
       deliveredCount: delivered,
-      typeDistribution,
+      statusDistribution,
       monthlyProgress: months,
       riskAlerts,
       riskTotal: openIssues.length,
@@ -278,8 +356,15 @@ router.get('/', async (req, res, next) => {
 
     if (status !== 'ALL') {
       const group = STATUS_GROUPS[status]
-      if (group) and.push({ project_status: { [Op.in]: group } })
-      else and.push({ project_status: status })
+      const labelStatuses = LABEL_TO_STATUSES[status]
+      
+      if (group) {
+        and.push({ project_status: { [Op.in]: group } })
+      } else if (labelStatuses) {
+        and.push({ project_status: { [Op.in]: labelStatuses } })
+      } else {
+        and.push({ project_status: status })
+      }
     }
 
     if (projectType) and.push({ project_type: projectType })
@@ -323,7 +408,6 @@ router.post('/', requireRoles('ADMIN', 'PROJECT_MANAGER'), async (req, res, next
   try {
     const body = req.body || {}
     const projectName = String(body.projectName || '').trim()
-    const customerId = body.customerId
     const startDate = String(body.startDate || '')
     const plannedDeliveryDate = String(body.plannedDeliveryDate || '')
     const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -332,10 +416,6 @@ router.post('/', requireRoles('ADMIN', 'PROJECT_MANAGER'), async (req, res, next
       await t.rollback()
       return fail(res, '项目名称不能为空', 400, 400)
     }
-    if (!customerId) {
-      await t.rollback()
-      return fail(res, '请选择客户', 400, 400)
-    }
     if (!DATE_RE.test(startDate) || !DATE_RE.test(plannedDeliveryDate)) {
       await t.rollback()
       return fail(res, '请填写正确的计划开始与交付日期', 400, 400)
@@ -343,12 +423,6 @@ router.post('/', requireRoles('ADMIN', 'PROJECT_MANAGER'), async (req, res, next
     if (plannedDeliveryDate <= startDate) {
       await t.rollback()
       return fail(res, '计划交付日期必须晚于开始日期', 400, 400)
-    }
-
-    const customer = await Customer.findByPk(customerId, { transaction: t })
-    if (!customer) {
-      await t.rollback()
-      return fail(res, '客户不存在', 404, 404)
     }
 
     // 项目编号：PRJ-YYYYMM-序号
@@ -370,7 +444,7 @@ router.post('/', requireRoles('ADMIN', 'PROJECT_MANAGER'), async (req, res, next
       {
         project_code: projectCode,
         project_name: projectName,
-        customer_id: customerId,
+        customer_id: body.customerId || null,
         project_manager_id: body.projectManagerId || req.user.id,
         project_engineer_id: body.projectEngineerId || null,
         project_type: body.projectType || null,
@@ -458,7 +532,6 @@ router.post('/', requireRoles('ADMIN', 'PROJECT_MANAGER'), async (req, res, next
         id: project.id,
         projectCode,
         projectName,
-        customerName: customer.customer_name,
         projectType: project.project_type,
         projectStatus: status,
         statusGroup: statusGroup(status),
@@ -1362,9 +1435,7 @@ router.get('/progress', async (req, res, next) => {
     })
     const items = projects.map((project) => {
       const stages = project.stages || []
-      const progress = stages.length
-        ? Math.round(stages.reduce((sum, stage) => sum + (Number(stage.progress) || 0), 0) / stages.length)
-        : 0
+      const statusMeta = getStatusProgress(project.project_status)
       return {
         id: project.id,
         projectCode: project.project_code,
@@ -1375,7 +1446,7 @@ router.get('/progress', async (req, res, next) => {
         startDate: dayOnly(project.start_date) || null,
         plannedDeliveryDate: dayOnly(project.planned_delivery_date) || null,
         actualDeliveryDate: dayOnly(project.actual_delivery_date) || null,
-        progress,
+        progress: statusMeta.progress,
         stages: stages.map((stage) => ({
           id: stage.id,
           stageCode: stage.stage_code,
@@ -1652,14 +1723,13 @@ router.get('/:id', async (req, res, next) => {
     if (!detail) return fail(res, '项目不存在', 404, 404)
 
     const obj = detail.toJSON()
-    const stages = obj.stages || []
-    const progress = progressOf(stages)
+    const statusMeta = getStatusProgress(obj.project_status)
     const inventory = await inventoryOf(detail.id)
 
     ok(res, {
       ...serialize(obj),
-      progress,
-      currentStage: currentStageOf(stages),
+      progress: statusMeta.progress,
+      currentStage: statusMeta.label,
       statusGroup: statusGroup(obj.project_status),
       inventory,
     })
@@ -1821,5 +1891,124 @@ router.delete('/:id/attachments/:filename', ATTACHMENT_ROLES, async (req, res, n
     next(err)
   }
 })
+
+// ---------- 项目导入与模板下载 ----------
+const memoryUpload = multer({ storage: multer.memoryStorage() });
+
+router.get('/template', (req, res) => {
+  const headers = [
+    ['序号', '项目代号', '项目名称', '项目号', '数量', '出货地点', '出货国家', 'PA', 'PM', '计划/实际', '物料下发', '结构件/零件入库', '外购件入库', '装配完成', '调试完成', '包装完成', '计划出货', 'ETA', '项目状态', '进度状态', '风险等级', '亮点/问题']
+  ];
+  const sample = [
+    [1, 'P25PT1110', 'P25PT1110 PVT FCT RF Cava MP Stream', 'PN12345', 2, '珠海', '中国', '张三', '李四', '计划', '2026-12-01', '2026-12-05', '2026-12-10', '2026-12-15', '2026-12-20', '2026-12-22', '2026-12-25', '2026-12-30', '方案中', '正常', '低风险', '项目启动']
+  ];
+  const wb = XLSX.utils.book_new();
+  const ws1 = XLSX.utils.aoa_to_sheet([...headers, ...sample]);
+  const ws2 = XLSX.utils.aoa_to_sheet([...headers]);
+  XLSX.utils.book_append_sheet(wb, ws1, '在制项目');
+  XLSX.utils.book_append_sheet(wb, ws2, '结束项目');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  res.setHeader('Content-Disposition', 'attachment; filename=project_template.xlsx');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.send(buf);
+});
+
+router.post('/import', requireRoles('ADMIN', 'PROJECT_MANAGER'), memoryUpload.single('file'), async (req, res, next) => {
+  if (!req.file) return fail(res, '请上传 Excel 文件', 400);
+  const t = await sequelize.transaction();
+  try {
+    const workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
+    const sheetsToImport = [
+      { name: '在制项目', defaultStatus: '方案中' },
+      { name: '结束项目', forceStatus: '已出货' }
+    ];
+
+    const projectsToInsert = [];
+    const users = await SysUser.findAll({ transaction: t });
+    const userMap = {};
+    users.forEach(u => { userMap[u.real_name] = u.id; });
+
+    for (const sheetInfo of sheetsToImport) {
+      const worksheet = workbook.Sheets[sheetInfo.name];
+      if (!worksheet) continue;
+      
+      const data = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+      let currentProjectCode = '';
+      let currentPaName = '';
+      let currentPmName = '';
+      let currentShippingLocation = '';
+      let currentShippingCountry = '';
+
+      for (let i = 0; i < data.length; i++) {
+        const row = data[i];
+        if (!row || row.length === 0) continue;
+        if (row[0] === '序号' || row[1] === '项目代号' || row[9] === '计划/实际') continue;
+
+        if (row[1]) currentProjectCode = String(row[1]).trim();
+        if (row[7]) currentPaName = String(row[7]).trim();
+        if (row[8]) currentPmName = String(row[8]).trim();
+        if (row[5]) currentShippingLocation = String(row[5]).trim();
+        if (row[6]) currentShippingCountry = String(row[6]).trim();
+
+        const planActual = String(row[9] || '').trim();
+        if (planActual === '计划') {
+          const paName = String(row[7] || currentPaName || '').trim();
+          const pmName = String(row[8] || currentPmName || '').trim();
+          const projectName = String(row[2] || '').trim();
+          
+          let rawCode = String(row[1] || currentProjectCode || '').trim();
+          if (!rawCode) {
+            rawCode = projectName.split(' ')[0];
+          }
+          let extractedCode = rawCode.split(/[\s\n\-,]/)[0];
+          if (!extractedCode || extractedCode.length < 2) {
+            extractedCode = rawCode.split(/[\s\n]/)[0];
+          }
+
+          let rawStatus = String(row[18] || sheetInfo.defaultStatus).trim();
+          // 处理用户要求的“已出货，待入区”去逗号逻辑
+          if (rawStatus.includes('已出货') && (rawStatus.includes('待入区') || rawStatus.includes('待入'))) {
+            rawStatus = '已出货待入区';
+          }
+
+          projectsToInsert.push({
+            project_code: extractedCode || 'UNKNOWN',
+            project_name: projectName,
+            project_no: String(row[3] || ''),
+            quantity: parseInt(row[4]) || 1,
+            shipping_location: String(row[5] || currentShippingLocation || ''),
+            shipping_country: String(row[6] || currentShippingCountry || ''),
+            pa_name: paName,
+            pm_name: pmName,
+            pa_id: userMap[paName] || null,
+            project_manager_id: userMap[pmName] || null,
+            project_status: sheetInfo.forceStatus || rawStatus,
+            progress_status: String(row[19] || ''),
+            risk_level: String(row[20] || '低风险'),
+            highlight_issues: String(row[21] || ''),
+            eta: row[17] ? (typeof row[17] === 'number' ? XLSX.SSF.format('YYYY-MM-DD', row[17]) : String(row[17])) : '待定',
+            start_date: row[10] ? (typeof row[10] === 'number' ? XLSX.SSF.format('YYYY-MM-DD', row[10]) : String(row[10])) : formatDate(new Date()),
+            planned_delivery_date: row[16] ? (typeof row[16] === 'number' ? XLSX.SSF.format('YYYY-MM-DD', row[16]) : String(row[16])) : addDays(formatDate(new Date()), 30),
+            created_by: req.user.id
+          });
+        }
+      }
+    }
+
+    if (projectsToInsert.length > 0) {
+      // 用户要求“逻辑也是一样的”，脚本里是 truncate。
+      await Project.destroy({ where: {}, truncate: { cascade: true }, transaction: t });
+      await Project.bulkCreate(projectsToInsert, { transaction: t });
+      await t.commit();
+      ok(res, { count: projectsToInsert.length }, `成功导入 ${projectsToInsert.length} 个项目`);
+    } else {
+      await t.rollback();
+      fail(res, '未在 Excel 中找到有效的项目数据', 400);
+    }
+  } catch (err) {
+    if (!t.finished) await t.rollback();
+    next(err);
+  }
+});
 
 module.exports = router

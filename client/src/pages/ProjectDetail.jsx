@@ -132,9 +132,31 @@ const MATERIAL_SPEC_COLUMN = {
 }
 
 const STATUS_META = {
-  DRAFT: { text: '未开始', color: 'default', dot: '#8c9bb0' },
-  IN_PROGRESS: { text: '进行中', color: 'processing', dot: '#16b364' },
-  COMPLETED: { text: '已完成', color: 'blue', dot: '#2f6bff' },
+  '方案中': { text: '方案中', color: 'processing', dot: '#1890ff' },
+  '方案': { text: '方案中', color: 'processing', dot: '#1890ff' },
+  '待工程出图纸下 BOM': { text: '待出图', color: 'warning', dot: '#faad14' },
+  '待工程出图纸下BOM': { text: '待出图', color: 'warning', dot: '#faad14' },
+  '待料中': { text: '待料中', color: 'warning', dot: '#faad14' },
+  '装配中': { text: '装配中', color: 'processing', dot: '#1890ff' },
+  '调试中': { text: '调试中', color: 'processing', dot: '#1890ff' },
+  '待出货': { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  '待客户通知出货': { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  '待PO出货': { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  '已出货待入区': { text: '待入区', color: 'cyan', dot: '#13c2c2' },
+  '已出货，待入区': { text: '待入区', color: 'cyan', dot: '#13c2c2' },
+  '已出货': { text: '已出货', color: 'success', dot: '#52c41a' },
+  '已完成': { text: '已出货', color: 'success', dot: '#52c41a' },
+  '结束': { text: '已出货', color: 'success', dot: '#52c41a' },
+  // 英文 Key 兼容
+  CONCEPT: { text: '方案中', color: 'processing', dot: '#1890ff' },
+  PENDING_DRAWING: { text: '待出图', color: 'warning', dot: '#faad14' },
+  PENDING_MATERIAL: { text: '待料中', color: 'warning', dot: '#faad14' },
+  ASSEMBLING: { text: '装配中', color: 'processing', dot: '#1890ff' },
+  DEBUGGING: { text: '调试中', color: 'processing', dot: '#1890ff' },
+  PENDING_SHIPMENT: { text: '待出货', color: 'orange', dot: '#fa8c16' },
+  SHIPPED_PENDING_ENTRY: { text: '待入区', color: 'cyan', dot: '#13c2c2' },
+  SHIPPED: { text: '已出货', color: 'success', dot: '#52c41a' },
+  COMPLETED: { text: '已出货', color: 'success', dot: '#52c41a' },
   DELAYED: { text: '延期', color: 'orange', dot: '#f79009' },
   CLOSED: { text: '已关闭', color: 'default', dot: '#98a2b3' },
 }
@@ -2057,18 +2079,18 @@ export default function ProjectDetail() {
           bordered
           styles={{ label: { width: 106, background: '#f7f9fc' } }}
           items={[
-            { key: 'code', label: '项目编号', children: detail.projectCode },
-            { key: 'type', label: '项目类型', children: detail.projectType || '—' },
-            { key: 'customer', label: '客户', children: detail.customer?.customerName || '—' },
-            { key: 'contract', label: '合同编号', children: detail.contractNo || '—' },
-            { key: 'manager', label: '项目经理', children: detail.manager?.realName || '—' },
-            { key: 'engineer', label: '项目工程师', children: detail.engineer?.realName || '—' },
-            { key: 'amount', label: '合同金额', children: money(detail.contractAmount) },
+            { key: 'code', label: '项目专案', children: detail.projectCode },
+            { key: 'no', label: '项目号', children: detail.projectNo || '—' },
+            { key: 'quantity', label: '数量', children: detail.quantity || 1 },
+            { key: 'location', label: '出货地点', children: detail.shippingLocation || '—' },
+            { key: 'country', label: '出货国家', children: detail.shippingCountry || '—' },
+            { key: 'pa', label: 'PA', children: detail.paName || '—' },
+            { key: 'manager', label: 'PM', children: detail.pmName || detail.manager?.realName || '—' },
             { key: 'status', label: '当前状态', children: <Tag color={status.color}>{status.text}</Tag> },
-            { key: 'stage', label: '当前阶段', children: detail.currentStage || '—' },
+            { key: 'risk', label: '风险等级', children: detail.riskLevel || '—' },
+            { key: 'eta', label: 'ETA', children: detail.eta || '—' },
             { key: 'start', label: '开始日期', children: detail.startDate || '—' },
-            { key: 'plan', label: '计划交付', children: detail.plannedDeliveryDate || '—' },
-            { key: 'actual', label: '实际交付', children: detail.actualDeliveryDate || '—' },
+            { key: 'plan', label: '计划交付日期', children: detail.plannedDeliveryDate || '—' },
           ]}
         />
         <div className="pd-desc-block">
@@ -6340,10 +6362,9 @@ export default function ProjectDetail() {
             <h2 className="page-hero-title">{detail.projectName}</h2>
             <Tag className="pd-code-tag">{detail.projectCode}</Tag>
             <Tag color={status.color}>{status.text}</Tag>
-            {detail.projectType ? <Tag className="pd-type-tag">{detail.projectType}</Tag> : null}
           </div>
           <div className="page-hero-sub">
-            客户：{detail.customer?.customerName || '—'}　|　项目经理：{detail.manager?.realName || '—'}　|　项目工程师：{detail.engineer?.realName || '—'}　|　计划交付：{detail.plannedDeliveryDate || '—'}
+            项目经理：{detail.manager?.realName || '—'}　|　项目工程师：{detail.engineer?.realName || '—'}　|　计划交付：{detail.plannedDeliveryDate || '—'}
           </div>
         </div>
         <div className="pd-hero-right">
